@@ -651,7 +651,7 @@ const movementArtworkSource = (
     case "quadruped-rock-back":
       return require("./assets/movement-quadruped-rock-back.jpg");
     case "mountain-breath":
-      return require("./assets/movement-breath-centre.jpg");
+      return require("./assets/movement-mountain-breath.jpg");
     case "arm-circles":
       return require("./assets/movement-arm-circles.jpg");
     case "heel-toe-rocks":
