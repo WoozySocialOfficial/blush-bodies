@@ -6640,7 +6640,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
       void queueWorkspaceSave(latestStoredData.current).catch(() => undefined);
   };
   useEffect(() => {
-    if (!signedIn || !supabaseConfigured || typeof window === "undefined") return;
+    if (Platform.OS !== "web" || !signedIn || !supabaseConfigured || typeof window === "undefined") return;
     window.addEventListener("online", retryWorkspaceSync);
     return () => window.removeEventListener("online", retryWorkspaceSync);
   }, [signedIn]);
