@@ -1,7 +1,7 @@
 import { StatusBar } from "expo-status-bar";
 import { additionalMovements, retiredMovementIds } from "./src/catalogue";
 import { reformerMovements } from "./src/reformerCatalogue";
-import { manualMovementArtwork } from "./src/manualMovementArtwork";
+import { reformerReferenceMovements } from "./src/reformerReferenceCatalogue";
 import { aiMovementArtwork } from "./src/aiMovementArtwork";
 import { catalogueReplacementChoices, createCataloguePlan, replaceCatalogueMovement } from "./src/cataloguePlanning";
 import {
@@ -292,6 +292,14 @@ const currentAuthRedirectUrl = () => {
     location?.origin,
   );
 };
+const APP_WEB_ORIGIN = "https://blush-bodies-production.up.railway.app";
+const APP_CONTACT_EMAIL = "app@blushbodies.com";
+const openPublicPage = (page: "privacy" | "support") => {
+  const origin = Platform.OS === "web" && typeof window !== "undefined"
+    ? window.location.origin
+    : APP_WEB_ORIGIN;
+  return Linking.openURL(`${origin}/${page}/`);
+};
 const DEMO_ACCOUNT: Account = {
   name: "Blush Bodies Instructor",
   email: "demo@blushbodies.com",
@@ -569,7 +577,7 @@ const useAppDialog = () => {
   if (!controls) throw new Error("AppDialogProvider is required.");
   return controls;
 };
-const initialLibrary: LibraryMovement[] = [...additionalMovements, ...reformerMovements];
+const initialLibrary: LibraryMovement[] = [...additionalMovements, ...reformerMovements, ...reformerReferenceMovements];
 const scheduledClassLabel = (slot: ScheduledClass) => `${slot.level} ${slot.classType ?? "Mat"}`;
 const initialSchedule: ScheduledClass[] = [];
 const fmt = (n: number) =>
@@ -584,7 +592,7 @@ const movementArtworkSource = (
   movement: Pick<PlanMovement, "id" | "position" | "sourceMovementId">,
 ) => {
   const sourceId = movementSourceId(movement);
-  const photo = manualMovementArtwork[sourceId] ?? aiMovementArtwork[sourceId];
+  const photo = aiMovementArtwork[sourceId];
   if (photo) return photo;
   switch (movementSourceId(movement)) {
     case "breath-centre":
@@ -697,8 +705,8 @@ const movementArtworkMode = (
   ].includes(movementSourceId(movement))
     ? "contain"
     : "cover";
-const createPlan = (brief: PlanBrief, library = initialLibrary, draftForReview = false): ClassPlan =>
-  createCataloguePlan(brief, library, `BB-${Crypto.randomUUID()}`, { draftForReview });
+const createPlan = (brief: PlanBrief, library = initialLibrary): ClassPlan =>
+  createCataloguePlan(brief, library, `BB-${Crypto.randomUUID()}`);
 
 const deleteOwnedMovementImage = async (imageUri: string | undefined) => {
   if (!isOwnedMovementImageUri(imageUri, FileSystem.documentDirectory)) return;
@@ -1620,6 +1628,7 @@ function SignUp({
   initialEmail?: string;
   role: Role;
 }) {
+  const { showAlert } = useAppDialog();
   const [name, setName] = useState("");
   const [email, setEmail] = useState(initialEmail ?? "");
   const [password, setPassword] = useState("");
@@ -1758,6 +1767,13 @@ function SignUp({
             label={submitting ? "Creating Account..." : "Create Account"}
             onPress={submit}
           />
+          <Pressable
+            accessibilityRole="link"
+            onPress={() => void openPublicPage("privacy").catch(() =>
+              showAlert("Privacy Policy", `Email ${APP_CONTACT_EMAIL} for help accessing the policy.`))}
+          >
+            <Text style={s.forgot}>Privacy Policy</Text>
+          </Pressable>
         </View>
         <View style={s.demoNote}>
           <Text style={s.whyLabel}>PRIVATE WORKSPACE</Text>
@@ -2775,11 +2791,14 @@ function Create({
     classTypeForEquipment(movement.equipment) === "Mat" &&
     movement.reviewStatus === "reviewed" && levels.indexOf(movement.level as typeof level) <= levels.indexOf(level),
   ).flatMap((movement) => movementEquipment(movement.equipment).map((item) => item.toLowerCase())));
-  const equipmentOptions = ["Mat", "Band", "Ball", "Ring"].filter((item) =>
-    fromScratch || supportedEquipment.has(item.toLowerCase()));
+  const equipmentOptions = classType === "Reformer"
+    ? ["Reformer Box"]
+    : ["Mat", "Band", "Ball", "Ring"].filter((item) =>
+      fromScratch || supportedEquipment.has(item.toLowerCase()));
+  const selectedEquipment = equipment.filter((item) => equipmentOptions.includes(item));
   const availableEquipment = classType === "Reformer"
-    ? ["Reformer"]
-    : equipment.filter((item) => equipmentOptions.includes(item));
+    ? ["Reformer", ...selectedEquipment]
+    : selectedEquipment;
 
   const submit = () => {
     if (!availableEquipment.length) {
@@ -2823,9 +2842,7 @@ function Create({
             ))}
           </View>
           <Text style={s.sub}>
-            {fromScratch ? "Choose each movement yourself."
-              : classType === "Reformer" ? "Review the starter movements before saving or teaching."
-              : "Review and edit a ready-made sequence."}
+            {fromScratch ? "Choose each movement yourself." : "Review and edit a ready-made sequence."}
           </Text>
         </View>
         <View style={s.selectGroup}>
@@ -2844,9 +2861,10 @@ function Create({
             ))}
           </View>
         </View>
-        {classType === "Mat" ? <View style={s.selectGroup}>
+        <View style={s.selectGroup}>
           <Text style={s.label}>EQUIPMENT</Text>
           <View style={s.options}>
+            {classType === "Reformer" ? <Pill label="Reformer" active green /> : null}
             {equipmentOptions.map((item) => {
               const selected = equipment.includes(item);
               return (
@@ -2864,7 +2882,7 @@ function Create({
             })}
           </View>
           {!equipmentOptions.length ? <Text style={s.sub}>No reviewed equipment options for this level.</Text> : null}
-        </View> : null}
+        </View>
         <PlanDisclosure
           title="Lesson details"
           detail={`${week} · ${day} · ${energy}`}
@@ -3907,9 +3925,8 @@ function ManualReference({ movement }: { movement: LibraryMovement }) {
       <Text style={s.sub}>{manual.document} / pages {manual.pages.join(", ")}</Text>
       <Text style={s.sub}>{manual.units.join(" / ")}</Text>
       {manual.coverage === "reference-only" ? (
-        <Text style={s.planningWarning}>Reference only: no complete written teaching sequence is supplied.</Text>
+        <Text style={s.sub}>The source includes a photo or names this variation.</Text>
       ) : null}
-      {!movement.imageUri && !manualMovementArtwork[movement.id] ? <Text style={s.sub}>No photo supplied in the manual.</Text> : null}
       {manual.notes.map((note, index) => <Text key={index} style={s.sequenceNotice}>{note}</Text>)}
       <Text style={s.sub}>New cards start at 1:15. The class plan can adjust their timing.</Text>
       <Pressable onPress={() => setExpanded(!expanded)} accessibilityRole="button"
@@ -3927,6 +3944,16 @@ function ManualReference({ movement }: { movement: LibraryMovement }) {
           </View>
         ))}
       </> : null}
+    </View>
+  );
+}
+
+function MovementReference({ reference }: { reference: NonNullable<LibraryMovement["reference"]> }) {
+  return (
+    <View>
+      <Text style={s.group}>REFERENCE</Text>
+      <Text style={s.sub}>{reference.document} · Page {reference.page}</Text>
+      {reference.reviewNote ? <Text style={s.planningWarning}>{reference.reviewNote}</Text> : null}
     </View>
   );
 }
@@ -3985,7 +4012,8 @@ function Details({
             <View>
               <Text style={s.detailCardEyebrow}>MOVEMENT CARD</Text>
               <Text style={s.detailCardStatus}>
-                {movement.reviewStatus === "needs-review" ? "Review pending" : "Instructor reviewed"}
+                {movement.reviewStatus === "needs-review" ? "Review pending"
+                  : movement.reviewedBy ? "Instructor reviewed" : "Catalogue reviewed"}
               </Text>
             </View>
             <Pressable
@@ -4042,6 +4070,12 @@ function Details({
               <Text style={movement.cues[0] ? s.primaryCueText : s.primaryCuePending}>
                 {movement.cues[0] ?? "Add a clear teaching cue during instructor review."}
               </Text>
+              {movement.formCheck ? (
+                <View style={s.formCheckCue}>
+                  <Text style={s.primaryCueLabel}>FORM CHECK</Text>
+                  <Text style={s.formCheckText}>{movement.formCheck}</Text>
+                </View>
+              ) : null}
             </View>
           </View>
         </View>
@@ -4063,6 +4097,7 @@ function Details({
           </>
         ) : null}
         {movement.manual ? <ManualReference movement={movement} /> : null}
+        {movement.reference ? <MovementReference reference={movement.reference} /> : null}
         {planning && movement.sideMode === "paired" && addition ? (
           <>
             <Text style={s.label}>PARTICIPANT WORKING SIDE</Text>
@@ -4455,6 +4490,7 @@ function Library({
             movement.name,
             ...(movement.aliases ?? []),
             ...(movement.manual?.units ?? []),
+            ...(movement.reference ? [`Page ${movement.reference.page}`] : []),
             movement.position,
             movement.equipment,
             movement.level,
@@ -4609,6 +4645,7 @@ function CustomMovement({
   const [level, setLevel] = useState(initialMovement?.level ?? "Beginner");
   const [equipment, setEquipment] = useState(initialMovement?.equipment ?? initialClassType);
   const [cue, setCue] = useState(initialMovement?.cues.join("\n") ?? "");
+  const [formCheck, setFormCheck] = useState(initialMovement?.formCheck ?? "");
   const [phases, setPhases] = useState<Phase[]>(initialMovement?.phases ?? [initialPhase ?? "Main"]);
   const [sideMode, setSideMode] = useState<"together" | "paired" | "alternating">(initialMovement?.sideMode ?? "together");
   const [imageUri, setImageUri] = useState(initialMovement?.imageUri);
@@ -4692,23 +4729,27 @@ function CustomMovement({
       equipment: equipment.trim() || "None",
       duration: MOVEMENT_DURATION_SECONDS,
       cues: cue.split("\n").map((line) => line.trim()).filter(Boolean),
+      formCheck: formCheck.trim(),
       phases,
       sideMode,
       reviewStatus: "reviewed",
     });
   };
+  const hasMovementPhoto = Boolean(imageUri || (initialMovement && movementArtworkSource(initialMovement)));
+  const reviewing = initialMovement?.reviewStatus === "needs-review";
   return (
     <View style={s.flex}>
       <ScrollView contentContainerStyle={s.page}>
         <Header title={initialMovement
-          ? initialMovement.reviewStatus === "needs-review" ? "Review Movement" : "Edit Movement"
+          ? reviewing ? "Review Movement" : "Edit Movement"
           : "New Movement"} back={back} />
         <View style={s.form}>
+          {initialMovement?.reference ? <MovementReference reference={initialMovement.reference} /> : null}
           <Text style={s.label}>
             {!imageUri && initialMovement && aiMovementArtwork[initialMovement.id] ? "AI-GENERATED DEMONSTRATION" : "MOVEMENT PHOTO"}
           </Text>
           <View style={s.customImageFrame}>
-            {imageUri || initialMovement ? (
+            {hasMovementPhoto ? (
               <MovementVisual
                 movement={{
                   id: initialMovement?.id ?? "custom-preview",
@@ -4728,9 +4769,9 @@ function CustomMovement({
           </View>
           <View style={s.customImageActions}>
             <Pressable onPress={pickImage} style={s.imageAction}
-              accessibilityRole="button" accessibilityLabel={imageUri || initialMovement ? "Change movement photo" : "Add movement photo"}>
+              accessibilityRole="button" accessibilityLabel={hasMovementPhoto ? "Change movement photo" : "Add movement photo"}>
               <ImagePlus size={17} color={C.rose} />
-              <Text style={s.imageActionText}>{imageUri || initialMovement ? "Change photo" : "Add photo"}</Text>
+              <Text style={s.imageActionText}>{hasMovementPhoto ? "Change photo" : "Add photo"}</Text>
             </Pressable>
             {imageUri ? (
               <Pressable onPress={() => {
@@ -4816,11 +4857,21 @@ function CustomMovement({
             placeholderTextColor={C.muted}
             style={s.notes}
           />
+          <Text style={s.label}>FORM CHECK</Text>
+          <TextInput
+            value={formCheck}
+            accessibilityLabel="Form check"
+            onChangeText={setFormCheck}
+            multiline
+            placeholder="What should the instructor watch for?"
+            placeholderTextColor={C.muted}
+            style={s.notes}
+          />
           {error ? <Text style={s.formError}>{error}</Text> : null}
         </View>
       </ScrollView>
       <View style={s.sticky}>
-        <Main label="Save to Library" onPress={submit} />
+        <Main label={reviewing ? "Approve Movement" : "Save to Library"} onPress={submit} />
       </View>
     </View>
   );
@@ -5215,12 +5266,21 @@ function Profile({
             <ChevronRight size={20} color={C.muted} />
           </Pressable>
           <Pressable
-            onPress={() => void Linking.openURL("mailto:support@blushbodies.com").catch(() =>
-              showAlert("Help & Support", "Email support@blushbodies.com for assistance."))}
+            onPress={() => void openPublicPage("support").catch(() =>
+              showAlert("Help & Support", `Email ${APP_CONTACT_EMAIL} for assistance.`))}
             style={s.setting}
-            accessibilityRole="button"
+            accessibilityRole="link"
           >
             <Text style={s.settingText}>Help & Support</Text>
+            <ChevronRight size={20} color={C.muted} />
+          </Pressable>
+          <Pressable
+            onPress={() => void openPublicPage("privacy").catch(() =>
+              showAlert("Privacy Policy", `Email ${APP_CONTACT_EMAIL} for help accessing the policy.`))}
+            style={s.setting}
+            accessibilityRole="link"
+          >
+            <Text style={s.settingText}>Privacy Policy</Text>
             <ChevronRight size={20} color={C.muted} />
           </Pressable>
         </View>
@@ -6137,7 +6197,7 @@ function TeachingSession({
               movement={upcoming}
               style={s.upNextVisualImage}
               label={`Preview image for ${upcoming.title}`}
-              resizeMode={upcomingUsesManualArtwork ? "cover" : "contain"}
+              resizeMode="contain"
             />
             <View style={s.upNextArrow}>
               <ChevronRight size={16} color={C.ink} />
@@ -8385,7 +8445,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
             )}
             back={() => setScreen(classCreatorReturn)}
             generate={(brief, fromScratch) => {
-              const draft = createPlan(brief, fromScratch ? [] : libraryMovements, !fromScratch);
+              const draft = createPlan(brief, fromScratch ? [] : libraryMovements);
               if (!fromScratch && !draft.movements.length) {
                 confirmAction({
                   title: "No matching movements",
@@ -9573,6 +9633,8 @@ const s = StyleSheet.create({
   },
   primaryCueText: { color: C.ink, fontSize: 15, lineHeight: 21, fontWeight: "700" },
   primaryCuePending: { color: C.gold, fontSize: 13, lineHeight: 19, fontWeight: "700" },
+  formCheckCue: { marginTop: 12 },
+  formCheckText: { color: C.ink, fontSize: 13, lineHeight: 19 },
   cue: { flexDirection: "row", alignItems: "center", gap: 12, minHeight: 34 },
   cueNum: {
     width: 25,

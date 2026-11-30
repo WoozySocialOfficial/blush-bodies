@@ -5,9 +5,11 @@
   },
   "build": {
     "preview": {
-      "distribution": "internal"
+      "distribution": "internal",
+      "environment": "production"
     },
     "production": {
+      "environment": "production",
       "autoIncrement": true
     }
   },

@@ -1,7 +1,62 @@
 import { manualMovements } from "./manualCatalogue.ts";
+import { matFormChecks } from "./movementFormChecks.ts";
+import type { LibraryMovement } from "./planning.ts";
 
-// The supplied manual replaces the old bundled sample catalogue.
-export const additionalMovements = manualMovements;
+const matSourceCorrections: Record<string, Partial<NonNullable<LibraryMovement["manual"]>>> = {
+  "manual-cleopatra": {
+    watchPoints: "Keep the ribs over the pelvis and the neck long as the arms open. Keep the shoulders relaxed and the wrists soft.",
+    variations: "Extend the arms only as far as you can keep the shoulders relaxed.",
+    additionalWatchPoints: undefined,
+    muscles: "Rotator cuff and shoulder stabilisers",
+  },
+  "manual-90-90-lunge": {
+    setup: "Stand with one foot in front and the back heel lifted. Keep the hips square and share your balance between both feet.",
+    movement: "Bend both knees to lower with control. Press through the front foot to rise while staying in the split stance.",
+    watchPoints: "Keep the front knee tracking with the toes and the torso upright. Use a steady support if needed.",
+  },
+};
+
+const matReviewNotes: Record<string, string> = {
+  "manual-cleopatra": "The card follows the standing arm-opening sequence pictured on pages 20 and 65.",
+  "manual-roll-over": "The Unit 2 overview identifies the full rollover as a specialist exercise. Select it individually in an advanced plan.",
+  "manual-crab": "Page 30 shows the crossed-ankle variation. Select this specialist exercise individually in an advanced plan.",
+  "manual-seal": "Page 30 shows the supported ankle hold and rounded rocking position. Select it individually in an advanced plan.",
+  "manual-neck-pull": "Page 30 shows the forward curl and lowered position. The cue uses light hand support behind the head.",
+  "manual-open-leg-rocker": "Page 31 shows the open-leg balance and return on the upper back. Select this specialist exercise individually in an advanced plan.",
+  "manual-boomerang": "Page 31 illustrates the lifted balance and forward fold. This card cues the controlled transition between those positions.",
+  "manual-jackknife": "The full lift pictured on page 38 uses the advanced classification from the unit overview.",
+  "manual-high-scissors": "The card covers the supported full version on page 39. Lower-level preparations use a different setup.",
+  "manual-high-bicycle": "The card covers the supported full version on page 40. Lower-level preparations use a different setup.",
+  "manual-corkscrew": "The card uses a grounded leg-circle preparation based on the setup shown on page 44.",
+  "manual-control-and-balance": "Page 44 shows the rollover setup and alternating long-leg reach. Select this specialist exercise individually in an advanced plan.",
+  "manual-rocking": "Page 51 shows the prone ankle hold and lifted chest. Start with the supported shape before adding the small rock.",
+  "manual-90-90-lunge": "This card follows the standing and lowered lunge positions pictured on page 72. The demonstration shows the bottom of the lunge.",
+  "manual-hamstring-stretch": "The seated stretch and hip hinge follow the written setup on page 76.",
+  "manual-chest-opener-supine": "The cactus-arm position follows the written setup on page 77.",
+  "manual-thread-the-needle": "Page 74 names this exercise. The card describes a supported rotation from hands and knees.",
+  "manual-child-pose": "Page 74 names this exercise. The card describes the kneeling version with arms reaching on the mat.",
+  "manual-hip-flexor-stretch": "Page 74 names this exercise. The card describes a supported half-kneeling stretch.",
+  "manual-arm-opening-hold": "Page 74 names this exercise. The card describes a supine hold with both arms open and the feet grounded.",
+};
+
+export const additionalMovements = manualMovements.map((movement) => {
+  const reviewNote = matReviewNotes[movement.id];
+  const lunge = movement.id === "manual-90-90-lunge";
+  return {
+    ...movement,
+    ...(lunge ? {
+      position: "Standing",
+      cues: ["From a stable split stance, lower both knees as far as you can control. Press through the whole front foot to rise."],
+    } : {}),
+    level: movement.manual?.classification === "restricted" ? "Advanced" : movement.level,
+    formCheck: matFormChecks[movement.id],
+    reviewStatus: "reviewed" as const,
+    catalogueVersion: "mat-manual-v2",
+    manual: movement.manual && reviewNote
+      ? { ...movement.manual, ...matSourceCorrections[movement.id], notes: [reviewNote] }
+      : movement.manual,
+  };
+});
 export const retiredMovementIds = [
   "arm-circles",
   "bird-dog",

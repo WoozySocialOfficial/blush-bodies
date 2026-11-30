@@ -1,17 +1,14 @@
 import {
   MOVEMENT_DURATION_SECONDS, classTypeForEquipment, fitPhaseTiming, insertMovement, movementSourceId,
-  phaseRemaining, suggestMovements, workingSide,
+  phaseRemaining, planLevel, suggestMovements, workingSide,
   type ClassPlan, type LibraryMovement, type Phase, type PlanBrief,
 } from "./planning.ts";
 
-// Reformer starter drafts can include pending cards. Readiness still requires instructor approval.
-export const createCataloguePlan = (
-  brief: PlanBrief, library: LibraryMovement[], id: string,
-  { draftForReview = false }: { draftForReview?: boolean } = {},
-): ClassPlan => {
+export const createCataloguePlan = (brief: PlanBrief, library: LibraryMovement[], id: string): ClassPlan => {
   let plan: ClassPlan = { id, version: 1, brief, status: "draft", sequenceMode: "auto", movements: [] };
-  const includePending = draftForReview && classTypeForEquipment(brief.equipment) === "Reformer";
-  const eligible = library.filter((move) => (includePending || move.reviewStatus === "reviewed") && move.cues.length);
+  const starterReformer = classTypeForEquipment(brief.equipment) === "Reformer" && planLevel(plan) === "Beginner";
+  const eligible = library.filter((move) =>
+    move.cues.length && move.reviewStatus === "reviewed" && (!starterReformer || !move.reference));
   const energyOffset: Record<string, number> = {
     Flowing: 0,
     Calm: 1,

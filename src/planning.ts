@@ -47,6 +47,7 @@ export type LibraryMovement = {
   equipment: string;
   duration: number;
   cues: string[];
+  formCheck?: string;
   phases?: Phase[];
   sideMode?: "together" | "paired" | "alternating";
   reviewStatus?: "needs-review" | "reviewed";
@@ -55,6 +56,11 @@ export type LibraryMovement = {
   catalogueVersion?: string;
   aliases?: string[];
   mainLevel?: string;
+  reference?: {
+    document: string;
+    page: number;
+    reviewNote?: string;
+  };
   manual?: {
     document: string;
     pages: number[];
@@ -93,11 +99,13 @@ export const mergeLibraryCatalog = (
       const storedCues = (movement.cues ?? []).filter((cue) => typeof cue === "string" && cue.trim());
       const cues = storedCues.length ? storedCues : baseline?.cues ?? [];
       // Refresh bundled source data, preserving explicit instructor edits and approvals.
-      if (baseline?.manual) return movement.reviewedBy
+      if (baseline?.catalogueVersion) return movement.reviewedBy
         ? {
           ...baseline, ...movement, cues,
           reviewStatus: storedCues.length ? movement.reviewStatus ?? baseline.reviewStatus : baseline.reviewStatus,
-          manual: baseline.manual, catalogueVersion: baseline.catalogueVersion,
+          ...(baseline.manual ? { manual: baseline.manual } : {}),
+          ...(baseline.reference ? { reference: baseline.reference } : {}),
+          catalogueVersion: baseline.catalogueVersion,
         }
         : { ...baseline, ...(movement.imageUri ? { imageUri: movement.imageUri } : {}) };
       const phases = movement.phases ?? baseline?.phases;
@@ -389,7 +397,7 @@ export const suggestMovements = (
   const candidates = library
     .filter((move) => !used.has(move.id) && (move.phases ?? ["Main"]).includes(phase) &&
       classTypeForEquipment(move.equipment) === classType &&
-      (!move.manual || move.reviewStatus !== "needs-review") &&
+      (!move.manual || (move.reviewStatus !== "needs-review" && move.manual.classification !== "restricted")) &&
       levels.indexOf(move.level) >= 0 && levels.indexOf(move.level) <= level &&
       (phase !== "Main" || !move.mainLevel || levels.indexOf(move.mainLevel) <= level) &&
       move.equipment.split(/[,/&+]/).every((item) =>

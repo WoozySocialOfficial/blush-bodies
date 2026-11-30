@@ -63,7 +63,7 @@ for browser testing on the same computer.
 
 ```powershell
 npm run build:web
-npx serve -s dist -l 4173
+npx serve dist -l 4173 -c ../serve.json
 ```
 
 Open `http://localhost:4173`.

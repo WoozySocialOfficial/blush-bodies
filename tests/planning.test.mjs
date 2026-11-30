@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import {
   fillMissingPlanCues, fitPhaseTiming, insertMovement, mergeLibraryCatalog, movementSourceId, nextPlanningPhase,
   orderMovementsByPosition, phaseRemaining, phaseTotal, positionGroup,
@@ -9,6 +9,7 @@ import {
 } from "../src/planning.ts";
 import { additionalMovements, retiredMovementIds } from "../src/catalogue.ts";
 import { reformerMovements } from "../src/reformerCatalogue.ts";
+import { reformerReferenceMovements } from "../src/reformerReferenceCatalogue.ts";
 import { catalogueReplacementChoices, createCataloguePlan, replaceCatalogueMovement } from "../src/cataloguePlanning.ts";
 import {
   assignSchedulePlan, filterSchedule, isFutureScheduleSlot,
@@ -909,29 +910,71 @@ test("readiness blocks a movement assigned outside its approved phases", () => {
   assert.equal(classReadiness(draft, [source]).ready, true);
 });
 
-test("Reformer drafts use their own library and require review before teaching", () => {
-  const library = [...additionalMovements, ...reformerMovements];
+test("reviewed Reformer starter drafts are ready and use their own library", () => {
+  const library = [...additionalMovements, ...reformerMovements, ...reformerReferenceMovements];
   const matBrief = plan().brief;
   const reformerBrief = { ...matBrief, equipment: ["Reformer"], level: "Beginner" };
   const mat = createCataloguePlan(matBrief, library, "mat-only");
-  const reformer = createCataloguePlan(reformerBrief, library, "reformer-only", { draftForReview: true });
+  const reformer = createCataloguePlan(reformerBrief, library, "reformer-only");
+  assert.deepEqual(reformer, createCataloguePlan(reformerBrief, reformerMovements, "reformer-only"));
   assert(classReadiness(mat, library).ready);
   assert(mat.movements.every(move => move.sourceMovementId.startsWith("manual-")));
   assert(reformer.movements.every(move => move.sourceMovementId.startsWith("reformer-")));
   assert.equal(reformer.movements.reduce((total, move) => total + move.duration, 0), 2700);
   assert.deepEqual(sequenceWarnings(reformer.movements), []);
-  assert(!classReadiness(reformer, library).ready);
+  assert(classReadiness(reformer, library).ready);
   assert(!classReadiness(reformer, additionalMovements).ready);
-  assert.equal(createCataloguePlan(reformerBrief, library, "approved-only").movements.length, 0);
-  const approvedLibrary = library.map(move => ({ ...move, reviewStatus: "reviewed" }));
-  assert(classReadiness(reformer, approvedLibrary).ready);
+  const pendingLibrary = reformerMovements.map(move => ({ ...move, reviewStatus: "needs-review" }));
+  assert(!classReadiness(reformer, pendingLibrary).ready);
+  assert.equal(createCataloguePlan(reformerBrief, pendingLibrary, "approved-only").movements.length, 0);
   assert(bookingMatchesPlan({ level: "Beginner" }, mat));
   assert(!bookingMatchesPlan({ level: "Beginner" }, reformer));
   assert(!bookingMatchesPlan({ level: "Beginner", classType: "Reformer" }, mat));
   assert(bookingMatchesPlan({ level: "Beginner", classType: "Reformer" }, reformer));
 });
 
-test("every manual card has a teaching cue and reference entries still require review", () => {
+test("reviewed Reformer reference cards track distinct pages and optional box equipment", () => {
+  const pages = reformerReferenceMovements.map((movement) => movement.reference.page);
+  assert.equal(pages.length, 114);
+  assert.equal(new Set(pages).size, pages.length);
+  assert(pages.every((page) => page >= 18 && page <= 163 && ![18, 19, 21, 29, 73, 85, 157, 160].includes(page)));
+  assert(reformerReferenceMovements.every((movement) => movement.reviewStatus === "reviewed" && movement.cues[0]?.trim()));
+
+  const shortBox = reformerReferenceMovements.find((movement) => movement.reference.page === 133);
+  const reformer = plan();
+  reformer.brief = { ...reformer.brief, level: "Intermediate", equipment: ["Reformer"] };
+  const pending = { ...shortBox, reviewStatus: "needs-review" };
+  assert(movementCompatibility(reformer, pending, "Main").includes("instructor review is still needed."));
+  assert(movementCompatibility(reformer, shortBox, "Main").includes("add Reformer Box to the class equipment."));
+  reformer.brief.equipment.push("Reformer Box");
+  assert.deepEqual(movementCompatibility(reformer, shortBox, "Main"), []);
+});
+
+test("all built-in cards have primary cues and movement-specific form checks", () => {
+  const movements = [...additionalMovements, ...reformerMovements, ...reformerReferenceMovements];
+  assert.equal(movements.length, 195);
+  assert(movements.every(({ cues, formCheck, reviewStatus }) =>
+    cues[0]?.trim() && formCheck?.trim() && reviewStatus === "reviewed"));
+  assert.equal(new Set(movements.map((movement) => movement.formCheck)).size, movements.length);
+
+  const savedEdits = [additionalMovements[0], reformerReferenceMovements[0]].map(
+    ({ formCheck, ...movement }) => ({
+      ...movement,
+      cues: ["An instructor's customised cue."],
+      reviewedBy: "Test instructor",
+      reviewStatus: "reviewed",
+    }),
+  );
+  const merged = mergeLibraryCatalog(movements, savedEdits);
+  for (const edited of savedEdits) {
+    const movement = merged.find(({ id }) => id === edited.id);
+    assert.deepEqual(movement.cues, edited.cues);
+    assert.equal(movement.reviewStatus, "reviewed");
+    assert.equal(movement.formCheck, movements.find(({ id }) => id === edited.id).formCheck);
+  }
+});
+
+test("every Mat manual card is reviewed and restricted variations are selectable at Advanced", () => {
   assert.equal(additionalMovements.length, 65);
   const detailed = additionalMovements.filter((item) => item.manual.coverage === "detailed");
   const references = additionalMovements.filter((item) => item.manual.coverage === "reference-only");
@@ -939,10 +982,15 @@ test("every manual card has a teaching cue and reference entries still require r
   assert.equal(references.length, 12);
   assert(detailed.every((item) => item.cues.length && item.manual.setup && item.manual.movement));
   assert(additionalMovements.every((item) => item.cues[0]?.trim()));
-  assert(references.every((item) => item.reviewStatus === "needs-review"));
+  assert(additionalMovements.every((item) => item.reviewStatus === "reviewed"));
   assert(additionalMovements.every((item) => item.manual.pages.every((page) => page >= 12 && page <= 78)));
-  assert(additionalMovements.filter((item) => item.manual.classification === "restricted")
-    .every((item) => item.reviewStatus === "needs-review"));
+  const advanced = { ...plan(), brief: { ...plan().brief, level: "Advanced" } };
+  for (const item of additionalMovements.filter((item) => item.manual.classification === "restricted")) {
+    assert.equal(item.level, "Advanced");
+    assert.deepEqual(movementCompatibility(advanced, item, item.phases[0]), []);
+    assert(movementCompatibility(plan(), item, item.phases[0]).length);
+    assert.deepEqual(suggestMovements(advanced, [item], item.phases[0]), []);
+  }
   assert.equal(new Set(additionalMovements.map((item) => item.id)).size, additionalMovements.length);
   assert(additionalMovements.every((item) => item.duration === MOVEMENT_DURATION_SECONDS));
   assert(additionalMovements.every((item) => item.phases.length > 0));
@@ -951,29 +999,20 @@ test("every manual card has a teaching cue and reference entries still require r
   assert(additionalMovements.some((item) => item.phases.includes("Cool-down")));
 });
 
-test("reviewed manual movements have matching catalogue artwork", () => {
+test("built-in Mat cards and the Reformer starter cards have matching AI demonstrations", () => {
   const artworkSource = readFileSync(
-    new URL("../src/manualArtwork.ts", import.meta.url),
+    new URL("../src/aiMovementArtwork.ts", import.meta.url),
     "utf8",
   );
-  const artworkIds = new Set(
-    [...artworkSource.matchAll(/"(manual-[^"]+)"\s*:/g)].map(
-      (match) => match[1],
-    ),
-  );
-  const catalogueIds = new Set(additionalMovements.map((movement) => movement.id));
-  const reviewedIds = additionalMovements
-    .filter((movement) => movement.reviewStatus === "reviewed")
-    .map((movement) => movement.id);
-
+  const entries = [...artworkSource.matchAll(/"([^"]+)": require\("(\.\.\/assets\/ai-movements\/[^"]+\.jpg)"\)/g)];
   assert.deepEqual(
-    reviewedIds.filter((id) => !artworkIds.has(id)),
-    [],
+    entries.map(([, id]) => id).sort(),
+    [...additionalMovements, ...reformerMovements].map((movement) => movement.id).sort(),
   );
-  assert.deepEqual(
-    [...artworkIds].filter((id) => !catalogueIds.has(id)),
-    [],
-  );
+  for (const [, id, path] of entries) {
+    assert(path.endsWith(`/${id}.jpg`), `Wrong file for ${id}`);
+    assert(existsSync(new URL(path, import.meta.url)), `Missing file for ${id}`);
+  }
 });
 
 test("catalogue review and cues migrate into previously stored samples", () => {
@@ -990,12 +1029,26 @@ test("catalogue review and cues migrate into previously stored samples", () => {
   assert.deepEqual(merged.cues, curated.cues);
 });
 
-test("reference cue updates do not approve an older card with a blank cue", () => {
+test("cached Reformer reference cards receive the reviewed instructions and keep a saved photo", () => {
+  const card = reformerReferenceMovements.find(({ reference }) => reference.page === 83);
+  const cached = {
+    ...card,
+    cues: ["Old cue."],
+    formCheck: "Old check.",
+    reviewStatus: "needs-review",
+    reference: { ...card.reference, reviewNote: "Awaiting review." },
+    imageUri: "data:image/jpeg;base64,test",
+  };
+  const [updated] = mergeLibraryCatalog([card], [cached]);
+  assert.deepEqual(updated, { ...card, imageUri: cached.imageUri });
+});
+
+test("a blank older instructor cue falls back to the reviewed catalogue cue", () => {
   const reference = additionalMovements.find((item) => item.id === "manual-corkscrew");
   const previous = { ...reference, cues: [" "], reviewStatus: "reviewed", reviewedBy: "Instructor" };
   const [updated] = mergeLibraryCatalog([reference], [previous]);
   assert.deepEqual(updated.cues, reference.cues);
-  assert.equal(updated.reviewStatus, "needs-review");
+  assert.equal(updated.reviewStatus, "reviewed");
   const ownCue = { ...previous, cues: ["My approved cue."] };
   const [approved] = mergeLibraryCatalog([reference], [ownCue]);
   assert.deepEqual(approved.cues, ownCue.cues);
@@ -1145,7 +1198,7 @@ test("manual suggestions exclude pending reviews and respect phase-specific mini
   const skater = additionalMovements.find((item) => item.id === "manual-skater");
   const cleopatra = additionalMovements.find((item) => item.id === "manual-cleopatra");
   assert.deepEqual(suggestMovements(plan(), [skater], "Main"), []);
-  assert.deepEqual(suggestMovements(plan(), [cleopatra], "Warm-up"), []);
+  assert.deepEqual(suggestMovements(plan(), [{ ...cleopatra, reviewStatus: "needs-review" }], "Warm-up"), []);
   const draft = plan(insertMovement(plan(), skater, "Main", "test"));
   assert(classReadiness(draft, [skater]).errors.some((error) => error.includes("intermediate class")));
   assert(suggestMovements({ ...plan(), brief: { ...plan().brief, program: "Intermediate" } }, [skater], "Main").length);
