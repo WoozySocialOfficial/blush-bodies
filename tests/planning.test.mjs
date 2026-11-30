@@ -28,6 +28,7 @@ import {
   advanceTeachingPosition, countdownCueSecond, isRecoverableTeachingSession, recoverTeachingPosition, teachingTimeRemaining,
 } from "../src/teaching.ts";
 import { enqueueWorkspaceSave, readWorkspaceSync } from "../src/workspacePersistence.ts";
+import { mergeWorkspace, sameWorkspaceValue } from "../src/workspaceMerge.ts";
 import {
   createWorkspaceBackupEnvelope, parseWorkspaceBackup,
   safeBackupImageFileName, WorkspaceBackupError,
@@ -73,6 +74,69 @@ const backupWorkspace = (overrides = {}) => ({
     countdownSound: false, completionSound: true,
   },
   ...overrides,
+});
+
+test("sync combines independent edits without reviving a removed booking", () => {
+  const saved = plan([movement("original")], { id: "saved", status: "saved" });
+  const removed = { id: "removed", date: "2026-12-01", time: "09:00", status: "NEEDS PLAN" };
+  const added = { id: "added", date: "2026-12-02", time: "10:00", status: "NEEDS PLAN" };
+  const base = backupWorkspace({ hasActiveDraft: false, savedPlans: [saved], schedule: [removed] });
+  const edited = { ...saved, movements: [movement("edited")] };
+  const device = { ...base, savedPlans: [edited], schedule: [] };
+  const online = { ...base, schedule: [removed, added], instructorPreferences: { ...base.instructorPreferences, vibration: false } };
+  const result = mergeWorkspace(base, device, online);
+  assert.deepEqual(result.conflicts, []);
+  assert.deepEqual(result.data.savedPlans, [edited]);
+  assert.deepEqual(result.data.schedule, [added]);
+  assert.equal(result.data.instructorPreferences.vibration, false);
+  assert.equal(sameWorkspaceValue({ a: 1, b: 2 }, { b: 2, a: 1, optional: undefined }), true);
+});
+
+test("sync reviews both versions of an overlapping plan edit and detects changes after review", () => {
+  const saved = plan([movement("original")], { id: "saved", status: "saved" });
+  const base = backupWorkspace({ hasActiveDraft: false, savedPlans: [saved] });
+  const device = { ...base, savedPlans: [{ ...saved, movements: [movement("device")] }] };
+  const online = { ...base, savedPlans: [{ ...saved, movements: [movement("online")] }] };
+  const { conflicts } = mergeWorkspace(base, device, online);
+  assert.equal(conflicts.length, 1);
+  assert.equal(conflicts[0].id, "plan:saved");
+  assert.deepEqual(conflicts[0].device, device.savedPlans[0]);
+  assert.deepEqual(conflicts[0].online, online.savedPlans[0]);
+  const choice = new Map([[conflicts[0].id, { side: "online", conflict: conflicts[0] }]]);
+  assert.deepEqual(mergeWorkspace(base, device, online, choice).data.savedPlans, online.savedPlans);
+  const newer = { ...online, savedPlans: [{ ...saved, movements: [movement("changed again")] }] };
+  assert.equal(mergeWorkspace(base, device, newer, choice).conflicts.length, 1);
+});
+
+test("a legacy cache requires choices for different records when its original revision is unavailable", () => {
+  const deviceBooking = { id: "device", date: "2026-12-01", time: "09:00", status: "NEEDS PLAN" };
+  const onlineBooking = { ...deviceBooking, id: "online", time: "11:00" };
+  const device = backupWorkspace({ schedule: [deviceBooking] });
+  const online = { ...device, schedule: [onlineBooking] };
+  const result = mergeWorkspace(undefined, device, online);
+  assert.deepEqual(ids(result.conflicts), ["class:device", "class:online"]);
+  const choices = new Map(result.conflicts.map((item) => [item.id, {
+    side: item.device ? "device" : "online", conflict: item,
+  }]));
+  const merged = mergeWorkspace(undefined, device, online, choices);
+  assert.deepEqual(merged.conflicts, []);
+  assert.deepEqual(merged.data.schedule, [deviceBooking, onlineBooking]);
+});
+
+test("keeping an edited movement also clears the competing deletion marker", () => {
+  const source = libraryMovement("movement");
+  const base = backupWorkspace({ libraryMovements: [source] });
+  const device = { ...base, libraryMovements: [], deletedMovementIds: [source.id],
+    recentlyDeleted: [{ id: "archive", kind: "movement", movement: source, deletedAt: 1 }] };
+  const online = { ...base, libraryMovements: [{ ...source, name: "Edited online" }] };
+  const result = mergeWorkspace(base, device, online);
+  const [conflict] = result.conflicts;
+  assert.equal(conflict.id, "movement:movement");
+  const choices = new Map([[conflict.id, { side: "online", conflict }]]);
+  const kept = mergeWorkspace(base, device, online, choices);
+  assert.deepEqual(kept.data.libraryMovements, online.libraryMovements);
+  assert.deepEqual(kept.data.deletedMovementIds, []);
+  assert.deepEqual(kept.data.recentlyDeleted, []);
 });
 
 test("auth links use stable platform redirects and recover Supabase tokens", () => {

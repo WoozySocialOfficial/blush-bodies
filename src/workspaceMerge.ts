@@ -1,0 +1,126 @@
+import type { ClassPlan, LibraryMovement } from "./planning.ts";
+
+type Identified = { id: string };
+type Booking = Identified & { planId?: string; status: string };
+type DeletedItem = Identified & { kind: "movement" | "draft" | "plan"; movement?: Identified; plan?: Identified };
+type WorkspaceContents = {
+  plan: ClassPlan;
+  hasActiveDraft: boolean;
+  savedPlans: ClassPlan[];
+  schedule: Booking[];
+  libraryMovements: LibraryMovement[];
+  deletedMovementIds: string[];
+  sessionHistory: { startedAt: number }[];
+  recentlyDeleted: DeletedItem[];
+  favourites: string[];
+  instructorPreferences: Record<string, boolean | string>;
+  activeTeachingSession?: unknown;
+};
+
+export type WorkspaceConflict = {
+  id: string;
+  section: "plan" | "draft" | "class" | "movement" | "session" | "teaching" | "deleted" | "favourite" | "preference";
+  itemId: string;
+  device: unknown;
+  online: unknown;
+};
+
+export type WorkspaceChoices = ReadonlyMap<string, {
+  side: "device" | "online";
+  conflict: WorkspaceConflict;
+}>;
+
+// JSON objects can arrive with different key order from the database.
+export const sameWorkspaceValue = (first: unknown, second: unknown): boolean => {
+  if (first === second) return true;
+  if (Array.isArray(first) || Array.isArray(second))
+    return Array.isArray(first) && Array.isArray(second) && first.length === second.length &&
+      first.every((item, index) => sameWorkspaceValue(item, second[index]));
+  if (!first || !second || typeof first !== "object" || typeof second !== "object") return false;
+  const left = first as Record<string, unknown>;
+  const right = second as Record<string, unknown>;
+  const leftKeys = Object.keys(left).filter((key) => left[key] !== undefined);
+  const rightKeys = Object.keys(right).filter((key) => right[key] !== undefined);
+  return leftKeys.length === rightKeys.length && leftKeys.every((key) =>
+    Object.prototype.hasOwnProperty.call(right, key) && sameWorkspaceValue(left[key], right[key]));
+};
+
+export const mergeWorkspace = <T extends WorkspaceContents>(
+  base: T | undefined, device: T, online: T, choices?: WorkspaceChoices,
+): { data: T; conflicts: WorkspaceConflict[] } => {
+  const conflicts: WorkspaceConflict[] = [];
+  const choose = <V,>(
+    section: WorkspaceConflict["section"], itemId: string, before: V | undefined, local: V, remote: V,
+  ): V => {
+    if (sameWorkspaceValue(local, remote)) return local;
+    if (base && sameWorkspaceValue(local, before)) return remote;
+    if (base && sameWorkspaceValue(remote, before)) return local;
+    const id = `${section}:${itemId}`;
+    const choice = choices?.get(id);
+    if (choice && sameWorkspaceValue(local, choice.conflict.device) && sameWorkspaceValue(remote, choice.conflict.online))
+      return choice.side === "device" ? local : remote;
+    conflicts.push({ id, section, itemId, device: local, online: remote });
+    return local;
+  };
+  const mergeRecords = <V,>(
+    section: WorkspaceConflict["section"], before: V[] | undefined, local: V[], remote: V[],
+    key: (value: V) => string,
+  ): V[] => {
+    if (sameWorkspaceValue(local, remote)) return local;
+    if (base && sameWorkspaceValue(local, before)) return remote;
+    if (base && sameWorkspaceValue(remote, before)) return local;
+    const index = (items: V[] = []) => new Map(items.map((item) => [key(item), item]));
+    const baseItems = index(before);
+    const localItems = index(local);
+    const remoteItems = index(remote);
+    const merged: V[] = [];
+    for (const id of new Set([...localItems.keys(), ...remoteItems.keys()])) {
+      const value = choose(section, id, baseItems.get(id), localItems.get(id), remoteItems.get(id));
+      if (value !== undefined) merged.push(value);
+    }
+    return merged;
+  };
+  const id = (value: Identified) => value.id;
+  const movementEntries = (state: T) => [
+    ...state.libraryMovements.map((movement) => ({ id: movement.id, movement })),
+    ...state.deletedMovementIds.map((id) => ({ id, movement: undefined })),
+  ];
+  const draft = choose("draft", "current",
+    base?.hasActiveDraft ? base.plan : undefined,
+    device.hasActiveDraft ? device.plan : undefined,
+    online.hasActiveDraft ? online.plan : undefined);
+  const savedPlans = mergeRecords("plan", base?.savedPlans, device.savedPlans, online.savedPlans, id);
+  const movements = mergeRecords("movement", base && movementEntries(base),
+    movementEntries(device), movementEntries(online), id);
+  const libraryMovements = movements.flatMap(({ movement }) => movement ? [movement] : []);
+  const movementIds = new Set(libraryMovements.map(id));
+  const planIds = new Set(savedPlans.map(id));
+  const favourites = mergeRecords("favourite", base?.favourites, device.favourites, online.favourites, (value) => value);
+  const recentlyDeleted = mergeRecords("deleted", base?.recentlyDeleted, device.recentlyDeleted, online.recentlyDeleted, id)
+    .filter((item) => item.kind === "movement" ? !movementIds.has(item.movement?.id ?? "")
+      : item.kind === "draft" ? item.plan?.id !== draft?.id : !planIds.has(item.plan?.id ?? ""));
+  const schedule = mergeRecords("class", base?.schedule, device.schedule, online.schedule, id)
+    .map((slot) => slot.planId && slot.status === "READY" && !planIds.has(slot.planId) && slot.planId !== draft?.id
+      ? { ...slot, planId: undefined, status: "NEEDS PLAN" } : slot);
+  const instructorPreferences = Object.fromEntries(Object.entries(device.instructorPreferences).map(([key, local]) =>
+    [key, choose("preference", key, base?.instructorPreferences[key], local, online.instructorPreferences[key] ?? local)]));
+  return {
+    data: {
+      ...device,
+      hasActiveDraft: Boolean(draft),
+      plan: draft ?? savedPlans.find((plan) => plan.id === device.plan.id) ?? device.plan,
+      savedPlans,
+      schedule,
+      libraryMovements,
+      deletedMovementIds: movements.filter(({ movement }) => !movement).map(id),
+      sessionHistory: mergeRecords("session", base?.sessionHistory, device.sessionHistory, online.sessionHistory,
+        (session) => String(session.startedAt)).slice().sort((first, second) => second.startedAt - first.startedAt),
+      recentlyDeleted,
+      favourites: favourites.filter((item) => movementIds.has(item)),
+      instructorPreferences,
+      activeTeachingSession: choose("teaching", "current",
+        base?.activeTeachingSession, device.activeTeachingSession, online.activeTeachingSession),
+    },
+    conflicts,
+  };
+};

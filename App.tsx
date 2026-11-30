@@ -11,7 +11,10 @@ import {
   recoverTeachingPosition,
   teachingTimeRemaining,
 } from "./src/teaching";
-import { enqueueWorkspaceSave, readWorkspaceSync, workspaceErrorMessage } from "./src/workspacePersistence";
+import {
+  enqueueWorkspaceSave, readPendingBrowserWorkspace, readWorkspaceSync, savePendingBrowserWorkspace, workspaceErrorMessage,
+} from "./src/workspacePersistence";
+import { mergeWorkspace, sameWorkspaceValue, type WorkspaceChoices, type WorkspaceConflict } from "./src/workspaceMerge";
 import {
   listRemoteWorkspaces,
   loadRemoteWorkspaceState,
@@ -267,6 +270,8 @@ type StoredAppData = {
   instructorPreferences: InstructorPreferences;
   activeTeachingSession?: ActiveTeachingSession;
 };
+type WorkspaceBase = { workspaceId: string; revision: number; data: StoredAppData };
+type WorkspaceReview = { revision: number; online: StoredAppData; conflicts: WorkspaceConflict[] };
 type BackupLibraryMovement = LibraryMovement & {
   backupImage?: { fileName: string; base64: string };
 };
@@ -279,6 +284,9 @@ const WORKSPACE_RECOVERY_PREFIX = "@blush-bodies/workspace-recovery-v1/";
 const userStorageKey = (account: Pick<Account, "role" | "email">) =>
   `${USER_STORAGE_PREFIX}${account.role}/${account.email.toLowerCase()}`;
 const workspaceSyncKey = (key: string) => `${key}/cloud-sync`;
+const workspaceBaseKey = (key: string) => `${key}/cloud-base`;
+const workspaceRevisionConflict = (error: unknown) =>
+  workspaceErrorMessage(error).includes("Workspace changed on another device");
 const legacyWalkthroughStorageKey = (account: Pick<Account, "role" | "email">) =>
   `@blush-bodies/walkthrough-v1/${account.role}/${account.email.toLowerCase()}`;
 const CREDENTIALS_KEY = "blush-bodies-local-credentials-v1";
@@ -986,6 +994,148 @@ function UndoBanner({
     </View>
   );
 }
+
+const syncPreferences: Record<string, string> = {
+  teachingMode: "Teaching mode",
+  vibration: "Vibration",
+  countdownSound: "Countdown sound",
+  completionSound: "Completion sound",
+};
+function describeSyncVersion(
+  conflict: WorkspaceConflict, version: unknown, workspace: StoredAppData,
+): { title: string; summary?: string; details?: string[] } {
+  if (version === undefined) return { title: "Removed from this version" };
+  switch (conflict.section) {
+    case "plan":
+    case "draft": {
+      const plan = version as ClassPlan;
+      return {
+        title: plan.brief.program,
+        summary: `${plan.brief.week} · ${plan.brief.day} · ${plan.movements.length} movements`,
+        details: plan.movements.map((movement) =>
+          `${movement.phase} · ${movementLabel(movement)} · ${movement.duration}s\n${movement.cue}`),
+      };
+    }
+    case "class": {
+      const booking = version as ScheduledClass;
+      const assigned = workspace.savedPlans.find((plan) => plan.id === booking.planId);
+      return {
+        title: `${booking.level} ${booking.classType ?? "Mat"} class`,
+        summary: `${classDateLabel(booking.date, true)} at ${booking.time} · ${booking.status}${assigned ? ` · ${assigned.brief.program}` : ""}`,
+      };
+    }
+    case "movement": {
+      const { movement } = version as { movement?: LibraryMovement };
+      return movement ? {
+        title: movement.name,
+        summary: `${movement.level} · ${movement.position} · ${movement.equipment}`,
+        details: [...movement.cues, ...(movement.formCheck ? [movement.formCheck] : [])],
+      } : { title: "Removed from the library" };
+    }
+    case "session": {
+      const session = version as SessionResult;
+      return { title: session.program ?? "Teaching session",
+        summary: `${new Date(session.startedAt).toLocaleDateString()} · ${session.completed} of ${session.total} movements`,
+        details: session.notes ? [session.notes] : undefined };
+    }
+    case "teaching": {
+      const session = version as ActiveTeachingSession;
+      return { title: session.plan.brief.program, summary: `Movement ${session.movementIndex + 1} · ${session.held ? "Paused" : "In progress"}` };
+    }
+    case "deleted": {
+      const item = version as RecentlyDeletedItem;
+      return { title: item.kind === "movement" ? item.movement.name : item.plan.brief.program, summary: "In Recently Deleted" };
+    }
+    case "favourite":
+      return { title: workspace.libraryMovements.find((item) => item.id === version)?.name ?? "Movement", summary: "In Favourites" };
+    case "preference":
+      return { title: syncPreferences[conflict.itemId] ?? "Teaching preference",
+        summary: typeof version === "boolean" ? (version ? "On" : "Off") : String(version) };
+  }
+}
+
+function WorkspaceVersion({
+  label, version, selected, onSelect,
+}: {
+  label: string;
+  version: ReturnType<typeof describeSyncVersion>;
+  selected: boolean;
+  onSelect: () => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <View style={[s.syncVersion, selected && s.assignmentSelected]}>
+      <Pressable accessibilityRole="radio" accessibilityLabel={label}
+        accessibilityState={{ checked: selected }} onPress={onSelect} style={s.syncVersionSelect}>
+        <View style={s.flex}>
+          <Text style={s.whyLabel}>{label}</Text>
+          <Text style={s.moveTitle}>{version.title}</Text>
+          {version.summary ? <Text style={s.sub}>{version.summary}</Text> : null}
+        </View>
+        {selected ? <Check size={20} color={C.rose} /> : null}
+      </Pressable>
+      {version.details?.length ? (
+        <Pressable accessibilityRole="button" accessibilityState={{ expanded }}
+          onPress={() => setExpanded(!expanded)} style={s.syncVersionDetails}>
+          <Text style={s.link}>{expanded ? "Hide details" : "Show details"}</Text>
+        </Pressable>
+      ) : null}
+      {expanded ? version.details?.map((line, index) =>
+        <Text key={index} style={s.sub}>{line}</Text>) : null}
+    </View>
+  );
+}
+
+function WorkspaceReviewDialog({
+  review, device, busy, close, apply, backup,
+}: {
+  review: WorkspaceReview;
+  device: StoredAppData;
+  busy: boolean;
+  close: () => void;
+  apply: (choices: WorkspaceChoices) => void;
+  backup: () => void;
+}) {
+  const [choices, setChoices] = useState<WorkspaceChoices>(() => new Map());
+  const selectedSide = (conflict: WorkspaceConflict) => {
+    const choice = choices.get(conflict.id);
+    if (choice && sameWorkspaceValue(choice.conflict, conflict)) return choice.side;
+  };
+  return (
+    <Modal transparent animationType="fade" accessibilityLabel="Review workspace changes" onRequestClose={close}>
+      <View style={[s.choiceBackdrop, s.confirmationBackdrop]}>
+        <ScrollView style={[s.confirmationCard, s.syncReviewCard]} contentContainerStyle={s.confirmationContent}
+          accessibilityViewIsModal onAccessibilityEscape={close}>
+          <Text accessibilityRole="header" style={s.headerTitle}>Review workspace changes</Text>
+          <Text style={s.confirmationCopy}>Choose which version to keep for each item below. Other changes will be combined automatically.</Text>
+          {review.conflicts.map((conflict) => {
+            const labels: Record<WorkspaceConflict["section"], string> = {
+              class: "Scheduled class", plan: "Saved plan", draft: "Class draft", movement: "Library movement",
+              session: "Session history", teaching: "Active teaching session", deleted: "Recently deleted",
+              favourite: "Favourite movement", preference: "Teaching preference",
+            };
+            return (
+              <View key={conflict.id} style={s.stack}>
+                <Text style={s.moveTitle}>{labels[conflict.section]}</Text>
+                {(["device", "online"] as const).map((side) => (
+                  <WorkspaceVersion key={side} label={side === "device" ? "Keep this device" : "Keep online"}
+                    version={describeSyncVersion(conflict, conflict[side], side === "device" ? device : review.online)}
+                    selected={selectedSide(conflict) === side}
+                    onSelect={() => setChoices((current) => new Map(current).set(conflict.id, { side, conflict }))} />
+                ))}
+              </View>
+            );
+          })}
+          <Main label={busy ? "Syncing..." : "Sync changes"} disabled={busy || review.conflicts.some((item) => !selectedSide(item))}
+            onPress={() => apply(choices)} />
+          <Outline label="Export backup" onPress={backup} />
+          <Outline label="Review later" onPress={close} />
+        </ScrollView>
+      </View>
+    </Modal>
+  );
+}
+
 function Header({
   title,
   back,
@@ -6324,6 +6474,8 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     "saved",
   );
   const [persistenceError, setPersistenceError] = useState("");
+  const [syncReview, setSyncReview] = useState<WorkspaceReview | null>(null);
+  const [syncReviewOpen, setSyncReviewOpen] = useState(false);
   const saveChain = useRef<Promise<void>>(Promise.resolve());
   const accountDeletionInProgress = useRef(false);
   const saveGeneration = useRef(0);
@@ -6331,6 +6483,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
   const latestStoredData = useRef<StoredAppData | null>(null);
   const remoteWorkspaceId = useRef<string | null>(null);
   const remoteWorkspaceRevision = useRef(0);
+  const remoteWorkspaceBase = useRef<WorkspaceBase | null>(null);
   const remoteWorkspaceHydrated = useRef<"saved" | "error" | null>(null);
   const lastRemoteSave = useRef<{ workspaceId: string; key: string; value: string } | null>(null);
   const backgroundedAt = useRef<number | null>(null);
@@ -6378,6 +6531,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
   const queueWorkspaceSave = (
     stored: StoredAppData,
     key = userStorageKey(stored.account),
+    resolution?: { review: WorkspaceReview; choices: WorkspaceChoices },
   ) => {
     const generation = ++saveGeneration.current;
     const workspaceId = remoteWorkspaceId.current;
@@ -6386,29 +6540,82 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
         await AsyncStorage.setItem(storageKey, value);
         return;
       }
-      const last = lastRemoteSave.current;
-      if (last?.workspaceId === workspaceId && last.key === storageKey && last.value === value) return;
+      const currentData = () => {
+        const current = latestStoredData.current;
+        return current && userStorageKey(current.account) === storageKey ? current : stored;
+      };
       const syncKey = workspaceSyncKey(storageKey);
-      const revisionBeforeSave = remoteWorkspaceRevision.current;
-      await AsyncStorage.multiSet([
-        [syncKey, JSON.stringify({ workspaceId, revision: revisionBeforeSave, pending: true })],
-        [storageKey, value],
-      ]);
-      let revision: number;
-      try {
-        revision = await saveRemoteWorkspaceState(workspaceId, revisionBeforeSave, JSON.parse(value) as StoredAppData);
-      } catch (error) {
-        if (generation === saveGeneration.current) {
-          setPersistenceError(workspaceErrorMessage(error).includes("Workspace changed on another device")
-            ? "Both devices have changes. Your edits are kept here. Export a backup before choosing which version to keep."
-            : "Saved on this device. Cloud sync is pending.");
+      const writeCache = (local: StoredAppData, revision: number, pending: boolean) => {
+        const base = remoteWorkspaceBase.current;
+        const cache = {
+          base: pending && base?.workspaceId === workspaceId && base.revision === revision ? JSON.stringify(base) : "",
+          sync: JSON.stringify({ workspaceId, revision, pending }),
+          local: JSON.stringify(local),
+        };
+        savePendingBrowserWorkspace(storageKey, pending ? cache : undefined);
+        return AsyncStorage.multiSet([
+          [workspaceBaseKey(storageKey), cache.base],
+          [syncKey, cache.sync],
+          [storageKey, cache.local],
+        ]);
+      };
+      let candidate = currentData();
+      let revision = remoteWorkspaceRevision.current;
+      const last = lastRemoteSave.current;
+      if (!resolution && last?.workspaceId === workspaceId && last.key === storageKey &&
+          last.value === JSON.stringify(candidate)) return;
+      const reconcile = async (online: StoredAppData, onlineRevision: number, choices?: WorkspaceChoices) => {
+        if (remoteWorkspaceId.current !== workspaceId) throw new Error("The workspace changed.");
+        const local = currentData();
+        const base = remoteWorkspaceBase.current;
+        const result = mergeWorkspace(base?.workspaceId === workspaceId && base.revision === revision
+          ? base.data : undefined, local, online, choices);
+        if (result.conflicts.length) {
+          await writeCache(local, revision, true);
+          if (remoteWorkspaceId.current === workspaceId) {
+            setSyncReview({ revision: onlineRevision, online, conflicts: result.conflicts });
+            setPersistenceError(base ? "Some changes overlap. Review both versions to finish syncing."
+              : "This device has older unsynced edits. Review the differences to finish syncing.");
+          }
+          throw new Error("Workspace review is needed.");
         }
+        revision = onlineRevision;
+        remoteWorkspaceRevision.current = revision;
+        remoteWorkspaceBase.current = { workspaceId, revision, data: online };
+        candidate = result.data;
+        latestStoredData.current = candidate;
+        applyWorkspaceData(candidate, local);
+        setSyncReview(null);
+        setSyncReviewOpen(false);
+      };
+      try {
+        if (resolution && resolution.review.revision >= revision)
+          await reconcile(resolution.review.online, resolution.review.revision, resolution.choices);
+        for (let attempt = 0; ; attempt++) {
+          await writeCache(candidate, revision, true);
+          if (remoteWorkspaceId.current !== workspaceId) return;
+          try {
+            revision = await saveRemoteWorkspaceState(workspaceId, revision, candidate);
+            break;
+          } catch (error) {
+            if (attempt >= 2 || !workspaceRevisionConflict(error)) throw error;
+            const remote = await loadRemoteWorkspaceState<Partial<StoredAppData>>(workspaceId);
+            const local = currentData();
+            await reconcile(normalizeWorkspace(remote.data, local.account, local.plan), remote.revision);
+          }
+        }
+      } catch (error) {
+        if (generation === saveGeneration.current && workspaceErrorMessage(error) !== "Workspace review is needed.")
+          setPersistenceError("Saved on this device. Cloud sync is pending.");
         throw error;
       }
       if (remoteWorkspaceId.current === workspaceId) {
         remoteWorkspaceRevision.current = revision;
-        await AsyncStorage.setItem(syncKey, JSON.stringify({ workspaceId, revision, pending: false }));
-        lastRemoteSave.current = { workspaceId, key: storageKey, value };
+        remoteWorkspaceBase.current = { workspaceId, revision, data: candidate };
+        const latest = currentData();
+        await writeCache(latest, revision, !sameWorkspaceValue(latest, candidate));
+        lastRemoteSave.current = { workspaceId, key: storageKey, value: JSON.stringify(candidate) };
+        setSyncReview(null);
       }
     };
     const { task, chain } = enqueueWorkspaceSave({
@@ -6429,9 +6636,14 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     return task;
   };
   const retryWorkspaceSync = () => {
-    if (latestStoredData.current)
+    if (latestStoredData.current && !accountDeletionInProgress.current)
       void queueWorkspaceSave(latestStoredData.current).catch(() => undefined);
   };
+  useEffect(() => {
+    if (!signedIn || !supabaseConfigured || typeof window === "undefined") return;
+    window.addEventListener("online", retryWorkspaceSync);
+    return () => window.removeEventListener("online", retryWorkspaceSync);
+  }, [signedIn]);
   useEffect(() => {
     if (!signedIn || accountDeletionInProgress.current) return;
     const stored = storedData();
@@ -6447,8 +6659,11 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
         key: userStorageKey(stored.account),
         value: JSON.stringify(stored),
       } : null;
+      if (workspaceId && hydrationStatus === "saved")
+        remoteWorkspaceBase.current = { workspaceId, revision: remoteWorkspaceRevision.current, data: stored };
       setSaveStatus(hydrationStatus);
       if (hydrationStatus === "saved") setPersistenceError("");
+      else if (workspaceId) void queueWorkspaceSave(stored).catch(() => undefined);
       return;
     }
     setSaveStatus("saving");
@@ -6488,7 +6703,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
         ) {
           setSignedIn(false);
           setScreen("signin");
-        }
+        } else if (signedIn && remoteWorkspaceId.current) retryWorkspaceSync();
         backgroundedAt.current = null;
         return;
       }
@@ -7210,6 +7425,68 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
       completionSound: true,
     });
   };
+  const normalizeWorkspace = (stored: Partial<StoredAppData>, owner: Account, fallbackPlan?: ClassPlan): StoredAppData => {
+    const ownProfile = stored.account?.email?.toLowerCase() === owner.email.toLowerCase() ? stored.account : undefined;
+    const removedIds = stored.deletedMovementIds ?? [];
+    const library = mergeLibraryCatalog(initialLibrary, stored.libraryMovements ?? [], removedIds, retiredMovementIds);
+    const currentPlan = stored.plan ? fillMissingPlanCues(stored.plan, library) : fallbackPlan ?? createDefaultPlan(library);
+    const active = stored.activeTeachingSession;
+    return {
+      account: { ...owner, name: ownProfile?.name ?? owner.name, phone: ownProfile?.phone ?? owner.phone },
+      plan: currentPlan,
+      hasActiveDraft: stored.plan?.status === "draft" && stored.hasActiveDraft !== false,
+      savedPlans: (stored.savedPlans ?? []).map((saved) => fillMissingPlanCues(saved, library)),
+      sessionHistory: stored.sessionHistory ?? [],
+      schedule: (stored.schedule ?? initialSchedule).map((slot) => ({ ...slot, date: slot.date ?? localDateKey() })),
+      libraryMovements: library,
+      deletedMovementIds: removedIds,
+      recentlyDeleted: pruneRecentlyDeleted(stored.recentlyDeleted ?? []),
+      favourites: (stored.favourites ?? ["manual-clam", "manual-shoulder-bridge"])
+        .filter((id) => library.some((movement) => movement.id === id)),
+      instructorPreferences: {
+        teachingMode: "Guided",
+        vibration: true,
+        countdownSound: false,
+        completionSound: true,
+        ...stored.instructorPreferences,
+      },
+      activeTeachingSession: active && isRecoverableTeachingSession(active)
+        ? { ...active, plan: fillMissingPlanCues(active.plan, library) }
+        : undefined,
+    };
+  };
+  const applyWorkspaceData = (next: StoredAppData, previous?: StoredAppData) => {
+    const changed = (key: keyof StoredAppData) => !previous || !sameWorkspaceValue(previous[key], next[key]);
+    if (!previous) setAccount(next.account);
+    if (!previous || previous.hasActiveDraft !== next.hasActiveDraft || (next.hasActiveDraft && changed("plan")))
+      setDraftPlan(next.hasActiveDraft ? next.plan : undefined);
+    if (!previous) {
+      setPlan(next.plan);
+    } else if (changed("savedPlans") || changed("plan") || changed("hasActiveDraft")) {
+      setPlan((current) => {
+        if (previous.hasActiveDraft && current.id === previous.plan.id)
+          return next.hasActiveDraft ? next.plan : next.savedPlans.find((item) => item.id === current.id)
+            ?? next.savedPlans[0] ?? createDefaultPlan(next.libraryMovements);
+        const saved = next.savedPlans.find((item) => item.id === current.id);
+        if (saved) return sameWorkspaceValue(current, saved) ? current : saved;
+        return previous.savedPlans.some((item) => item.id === current.id)
+          ? next.savedPlans[0] ?? createDefaultPlan(next.libraryMovements) : current;
+      });
+    }
+    if (changed("savedPlans")) setSavedPlans(next.savedPlans);
+    if (changed("schedule")) setSchedule(next.schedule);
+    if (changed("sessionHistory")) setSessionHistory(next.sessionHistory);
+    if (changed("activeTeachingSession")) setActiveTeachingSession(next.activeTeachingSession);
+    if (changed("deletedMovementIds")) setDeletedMovementIds(next.deletedMovementIds);
+    if (changed("recentlyDeleted")) setRecentlyDeleted(next.recentlyDeleted);
+    if (changed("libraryMovements")) {
+      setLibraryMovements(next.libraryMovements);
+      setSelectedMovement((current) => (previous && next.libraryMovements.find((item) => item.id === current.id))
+        || next.libraryMovements[0] || initialLibrary[0]);
+    }
+    if (changed("favourites")) setFavourites(next.favourites);
+    if (changed("instructorPreferences")) setInstructorPreferences(next.instructorPreferences);
+  };
   const loadWorkspace = async (owner: Account) => {
     setCalendarOfferId(undefined);
     setEditorPhase("All");
@@ -7222,61 +7499,19 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     setLibraryFilter("All");
     libraryScrollOffset.current = 0;
     setHomeDate(localDateKey());
-    const raw = await AsyncStorage.getItem(userStorageKey(owner));
+    const key = userStorageKey(owner);
+    const pending = readPendingBrowserWorkspace(key);
+    const raw = pending?.local ?? await AsyncStorage.getItem(key);
     if (!raw) {
       resetWorkspace(owner);
       return;
     }
     try {
       const stored = JSON.parse(raw) as Partial<StoredAppData>;
-      setAccount({
-        ...owner,
-        name: stored.account?.name ?? owner.name,
-        phone: stored.account?.phone,
-      });
       setSessionResult(null);
       setSelectedSession(null);
-      setSessionHistory(stored.sessionHistory ?? []);
-      setSchedule(
-        (stored.schedule ?? initialSchedule).map((slot) => ({ ...slot, date: slot.date ?? localDateKey() })),
-      );
-      const removedMovementIds = stored.deletedMovementIds ?? [];
-      const retainedDeletedItems = pruneRecentlyDeleted(
-        stored.recentlyDeleted ?? [],
-      );
-      const mergedLibrary = mergeLibraryCatalog(
-        initialLibrary,
-        stored.libraryMovements ?? [],
-        removedMovementIds,
-        retiredMovementIds,
-      );
-      const currentPlan = stored.plan
-        ? fillMissingPlanCues(stored.plan, mergedLibrary)
-        : createDefaultPlan(mergedLibrary);
-      const active = stored.activeTeachingSession;
-      setPlan(currentPlan);
-      setDraftPlan(stored.plan?.status === "draft" && stored.hasActiveDraft !== false ? currentPlan : undefined);
-      setSavedPlans((stored.savedPlans ?? []).map((saved) => fillMissingPlanCues(saved, mergedLibrary)));
-      setActiveTeachingSession(active && isRecoverableTeachingSession(active)
-        ? { ...active, plan: fillMissingPlanCues(active.plan, mergedLibrary) }
-        : undefined);
-      setDeletedMovementIds(removedMovementIds);
-      setRecentlyDeleted(retainedDeletedItems);
       setRecentlyDeletedNotice("");
-      setLibraryMovements(mergedLibrary);
-      setFavourites(
-        (stored.favourites ?? ["manual-clam", "manual-shoulder-bridge"]).filter(
-          (id) => mergedLibrary.some((movement) => movement.id === id),
-        ),
-      );
-      setSelectedMovement(mergedLibrary[0] ?? initialLibrary[0]);
-      setInstructorPreferences({
-          teachingMode: "Guided",
-          vibration: true,
-          countdownSound: false,
-          completionSound: true,
-          ...stored.instructorPreferences,
-        });
+      applyWorkspaceData(normalizeWorkspace(stored, owner));
     } catch {
       await AsyncStorage.setItem(
         `${WORKSPACE_RECOVERY_PREFIX}${owner.role}/${owner.email.toLowerCase()}/${Date.now()}`,
@@ -7305,11 +7540,24 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     };
     const key = userStorageKey(owner);
     const syncKey = workspaceSyncKey(key);
-    const [local, syncValue] = await Promise.all([
-      AsyncStorage.getItem(key),
-      AsyncStorage.getItem(syncKey),
-    ]);
+    const tabPending = readPendingBrowserWorkspace(key);
+    const [local, syncValue, baseValue] = tabPending ? [tabPending.local, tabPending.sync, tabPending.base]
+      : await Promise.all([
+        AsyncStorage.getItem(key), AsyncStorage.getItem(syncKey), AsyncStorage.getItem(workspaceBaseKey(key)),
+      ]);
     const cached = readWorkspaceSync(syncValue);
+    let savedBase: WorkspaceBase | undefined;
+    try {
+      const record = baseValue ? JSON.parse(baseValue) as Partial<WorkspaceBase> : null;
+      if (record?.data && record.workspaceId === cached?.workspaceId && record.revision === cached?.revision &&
+          Array.isArray(record.data.savedPlans) && Array.isArray(record.data.schedule))
+        savedBase = { workspaceId: record.workspaceId!, revision: record.revision!, data: normalizeWorkspace(record.data, owner) };
+    } catch {
+      // Older or incomplete caches can still be reconciled with a manual comparison.
+    }
+    remoteWorkspaceBase.current = null;
+    setSyncReview(null);
+    setSyncReviewOpen(false);
     remoteWorkspaceHydrated.current = "saved";
     try {
       const [workspace] = await listRemoteWorkspaces();
@@ -7319,11 +7567,15 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
       remoteWorkspaceRevision.current = remote.revision;
       if (local && cached?.workspaceId === workspace.id && cached.pending) {
         remoteWorkspaceRevision.current = cached.revision;
+        remoteWorkspaceBase.current = savedBase ?? (remote.revision === cached.revision
+          ? { workspaceId: workspace.id, revision: remote.revision, data: normalizeWorkspace(remote.data, owner) }
+          : null);
         remoteWorkspaceHydrated.current = "error";
         setPersistenceError(remote.revision === cached.revision
           ? "Your local edits were recovered. Cloud sync is pending."
-          : "There's a newer cloud version. Your local edits are still here, and you can export a backup.");
+          : "Checking your edits against the latest online version.");
       } else {
+        savePendingBrowserWorkspace(key);
         if (local && cached?.pending) {
           await AsyncStorage.setItem(
             `${WORKSPACE_RECOVERY_PREFIX}${owner.role}/${owner.email}/${Date.now()}`, local,
@@ -7337,9 +7589,15 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
           [syncKey, JSON.stringify({ workspaceId: workspace.id, revision: remote.revision, pending: !remoteHasData })],
         ]);
         if (!remoteHasData) {
-          const revision = await saveRemoteWorkspaceState(workspace.id, remote.revision, initial);
-          remoteWorkspaceRevision.current = revision;
-          await AsyncStorage.setItem(syncKey, JSON.stringify({ workspaceId: workspace.id, revision, pending: false }));
+          try {
+            const revision = await saveRemoteWorkspaceState(workspace.id, remote.revision, initial);
+            remoteWorkspaceRevision.current = revision;
+            await AsyncStorage.setItem(syncKey, JSON.stringify({ workspaceId: workspace.id, revision, pending: false }));
+          } catch (error) {
+            if (!workspaceRevisionConflict(error)) throw error;
+            // Keep any local seed data and let the same sync flow compare it with the newer workspace.
+            remoteWorkspaceHydrated.current = "error";
+          }
         }
       }
     } catch (error) {
@@ -7347,6 +7605,16 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
       if (!offline || !cached || !local) throw error;
       remoteWorkspaceId.current = cached.workspaceId;
       remoteWorkspaceRevision.current = cached.revision;
+      remoteWorkspaceBase.current = savedBase ?? null;
+      if (!savedBase && !cached.pending) {
+        try {
+          remoteWorkspaceBase.current = {
+            workspaceId: cached.workspaceId, revision: cached.revision, data: normalizeWorkspace(JSON.parse(local), owner),
+          };
+        } catch {
+          // The workspace loader preserves invalid caches for recovery.
+        }
+      }
       remoteWorkspaceHydrated.current = "error";
       setPersistenceError("You're viewing this device's saved copy. Reconnect to sync changes.");
     }
@@ -7406,8 +7674,11 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
       if (event !== "SIGNED_OUT") return;
       remoteWorkspaceId.current = null;
       remoteWorkspaceRevision.current = 0;
+      remoteWorkspaceBase.current = null;
       remoteWorkspaceHydrated.current = null;
       lastRemoteSave.current = null;
+      setSyncReview(null);
+      setSyncReviewOpen(false);
       setSignInNotice(undefined);
       setSignedIn(false);
       setScreen("welcome");
@@ -7921,6 +8192,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
                 key,
                 JSON.stringify(restored),
               );
+              savePendingBrowserWorkspace(key);
               await loadWorkspace(account);
               showAlert("Backup restored", "Your backup was opened on this device.", undefined, Check);
             } catch {
@@ -7953,8 +8225,11 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     latestStoredData.current = null;
     remoteWorkspaceId.current = null;
     remoteWorkspaceRevision.current = 0;
+    remoteWorkspaceBase.current = null;
     remoteWorkspaceHydrated.current = null;
     lastRemoteSave.current = null;
+    setSyncReview(null);
+    setSyncReviewOpen(false);
     signInAttempts.delete(signInAttemptKey(account.role, account.email));
     setSignedIn(false);
     resetWorkspace({
@@ -7983,9 +8258,11 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
       clearActiveWorkspace();
       const clearCachedData = async () => {
         const keys = await AsyncStorage.getAllKeys();
+        savePendingBrowserWorkspace(key);
         await AsyncStorage.multiRemove([
           key,
           workspaceSyncKey(key),
+          workspaceBaseKey(key),
           legacyWalkthroughStorageKey(account),
           ...keys.filter((item) => item.startsWith(recoveryPrefix)),
         ]);
@@ -8016,7 +8293,8 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
         showAlert("Sync pending", "Your edits are still on this device. Sync or export a backup before clearing the cache.");
         return;
       }
-      await AsyncStorage.multiRemove([key, workspaceSyncKey(key), legacyWalkthroughStorageKey(account)]);
+      await AsyncStorage.multiRemove([key, workspaceSyncKey(key), workspaceBaseKey(key), legacyWalkthroughStorageKey(account)]);
+      savePendingBrowserWorkspace(key);
       if (supabaseConfigured) {
         const { error } = await requireSupabase().auth.signOut();
         if (error) throw error;
@@ -8077,6 +8355,26 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
         setScreen("recentlyDeleted");
       }}
     />
+  );
+  const workspaceSyncNotice = (
+    <>
+      {saveStatus === "error" && persistenceError ? (
+        <View style={s.syncNotice} accessibilityLiveRegion="polite">
+          <Text style={[s.sub, s.flex]}>{persistenceError}</Text>
+          <Pressable onPress={syncReview ? () => setSyncReviewOpen(true) : retryWorkspaceSync}
+            accessibilityRole="button" style={s.syncRetry}>
+            <Text style={s.link}>{syncReview ? "Review changes" : "Retry sync"}</Text>
+          </Pressable>
+        </View>
+      ) : null}
+      {syncReview && syncReviewOpen ? (
+        <WorkspaceReviewDialog key={syncReview.revision} review={syncReview} device={latestStoredData.current ?? storedData()}
+          busy={saveStatus === "saving"} close={() => setSyncReviewOpen(false)}
+          apply={(choices) => void queueWorkspaceSave(latestStoredData.current ?? storedData(), undefined, { review: syncReview, choices })
+            .catch(() => undefined)}
+          backup={() => void exportWorkspaceBackup()} />
+      ) : null}
+    </>
   );
   if (!authReady)
     return (
@@ -8238,6 +8536,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
       <View style={s.app}>
         <StatusBar style="dark" />
         <TopSafeArea />
+        {workspaceSyncNotice}
         <SessionDetails
           key={selectedSession.startedAt}
           result={selectedSession}
@@ -8259,6 +8558,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
       <View style={s.app}>
         <StatusBar style="dark" />
         <TopSafeArea />
+        {workspaceSyncNotice}
         <AssignPlan
           plan={plan}
           library={libraryMovements}
@@ -8280,6 +8580,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
       <View style={s.app}>
         <StatusBar style="dark" />
         <TopSafeArea />
+        {workspaceSyncNotice}
         {calendarOffer}
         <ScheduleManager
           schedule={displaySchedule.map((slot) => slot.status === "READY" && !playablePlan(slot)
@@ -8313,6 +8614,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
       <View style={s.app}>
         <StatusBar style="dark" />
         <TopSafeArea />
+        {workspaceSyncNotice}
         <RecentlyDeleted
           items={recentlyDeleted}
           notice={recentlyDeletedNotice}
@@ -8333,6 +8635,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
       <View style={s.app}>
         <StatusBar style="dark" />
         <TopSafeArea />
+        {workspaceSyncNotice}
         <ManagePlan
           plan={plan}
           schedule={schedule}
@@ -8354,6 +8657,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
       <View style={s.app}>
         <StatusBar style="dark" />
         <TopSafeArea />
+        {workspaceSyncNotice}
         <DataSettings
           savedPlans={savedPlans.length}
           schedule={schedule.length}
@@ -8387,14 +8691,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     <View style={s.app}>
       <StatusBar style="dark" />
       <TopSafeArea />
-      {saveStatus === "error" && persistenceError ? (
-        <View style={s.syncNotice} accessibilityLiveRegion="polite">
-          <Text style={[s.sub, s.flex]}>{persistenceError}</Text>
-          <Pressable onPress={retryWorkspaceSync} accessibilityRole="button" style={s.syncRetry}>
-            <Text style={s.link}>Retry sync</Text>
-          </Pressable>
-        </View>
-      ) : null}
+      {workspaceSyncNotice}
       {screen === "home" || screen === "generated" ? calendarOffer : null}
       <View style={s.flex}>
         {screen === "home" ? (
@@ -8711,6 +9008,10 @@ const s = StyleSheet.create({
   stack: { gap: 10 },
   syncNotice: { paddingHorizontal: 20, paddingVertical: 8, flexDirection: "row", gap: 12, alignItems: "center", backgroundColor: "#F4E3E3" },
   syncRetry: { paddingVertical: 8, paddingHorizontal: 4 },
+  syncReviewCard: { maxHeight: "90%" },
+  syncVersion: { padding: 12, borderWidth: 1, borderColor: C.line, borderRadius: 12, backgroundColor: C.card, gap: 8 },
+  syncVersionSelect: { flexDirection: "row", alignItems: "center", minHeight: 44, gap: 8 },
+  syncVersionDetails: { paddingVertical: 6 },
   calendarOffer: { backgroundColor: C.card, marginHorizontal: 24, marginVertical: 8, padding: 12, gap: 8, borderRadius: 14, borderWidth: 1, borderColor: C.line },
   calendarOfferDismiss: { minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" },
   welcome: {

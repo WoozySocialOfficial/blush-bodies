@@ -1,6 +1,30 @@
 export type WorkspaceSaveStatus = "saving" | "saved" | "error";
 
 export type WorkspaceSync = { workspaceId: string; revision: number; pending: boolean };
+type PendingBrowserWorkspace = { local: string; sync: string; base: string };
+
+const browserPendingKey = (key: string) => `${key}/pending-tab`;
+export const readPendingBrowserWorkspace = (key: string): PendingBrowserWorkspace | undefined => {
+  if (typeof window === "undefined") return;
+  try {
+    const raw = window.sessionStorage.getItem(browserPendingKey(key));
+    const record = raw ? JSON.parse(raw) as Partial<PendingBrowserWorkspace> : null;
+    if (record && typeof record.local === "string" && typeof record.sync === "string" && typeof record.base === "string")
+      return { local: record.local, sync: record.sync, base: record.base };
+  } catch {
+    // The persistent cache also supports private browsing and storage limits.
+  }
+};
+
+export const savePendingBrowserWorkspace = (key: string, record?: PendingBrowserWorkspace) => {
+  if (typeof window === "undefined") return;
+  try {
+    if (record) window.sessionStorage.setItem(browserPendingKey(key), JSON.stringify(record));
+    else window.sessionStorage.removeItem(browserPendingKey(key));
+  } catch {
+    // The persistent cache is written separately.
+  }
+};
 
 export const readWorkspaceSync = (value: string | null): WorkspaceSync | undefined => {
   if (!value) return undefined;
