@@ -10,7 +10,7 @@ This project uses Expo SDK 58, React Native 0.88, and React 19.3. Use Node.js
 Install dependencies with `npm ci`.
 
 `npm install` and `npm ci` apply the patch in
-`patches/@expo+metro-file-map+58.0.5.patch`. On Windows, OneDrive can report
+`patches/@expo+metro-file-map+58.0.7.patch`. On Windows, OneDrive can report
 regular files as symbolic links in directory listings, preventing Metro from
 resolving installed dependencies. The patch checks those entries with `lstat`
 in both Metro crawlers. Review and remove it when upgrading the file-map

@@ -3,7 +3,7 @@ import { additionalMovements, retiredMovementIds } from "./src/catalogue";
 import { reformerMovements } from "./src/reformerCatalogue";
 import { reformerReferenceMovements } from "./src/reformerReferenceCatalogue";
 import { aiMovementArtwork } from "./src/aiMovementArtwork";
-import { catalogueReplacementChoices, createCataloguePlan, replaceCatalogueMovement } from "./src/cataloguePlanning";
+import { catalogueReplacementChoices, createCataloguePlan, isLegacyReformerPlan, replaceCatalogueMovement } from "./src/cataloguePlanning";
 import {
   advanceTeachingPosition,
   countdownCueSecond,
@@ -71,9 +71,9 @@ import {
   restoreScheduleAssignments,
 } from "./src/recentlyDeleted";
 import {
-  MOVEMENT_DURATION_SECONDS, PHASES, bookingMatchesPlan, classTypeForEquipment, fillMissingPlanCues, fitPhaseTiming, insertMovement, mergeLibraryCatalog, movementAddition, movementCompatibility, movementEquipment, movementSourceId, nextPlanningPhase,
+  PHASES, bookingMatchesPlan, classDurationMinutes, classTypeForEquipment, fillMissingPlanCues, fitPhaseTiming, insertMovement, mergeLibraryCatalog, movementAddition, movementCompatibility, movementDurationSeconds, movementEquipment, movementSourceId, nextPlanningPhase,
   orderMovementsByPosition, phaseRemaining, phaseTarget, phaseTotal,
-  planLevel, positionGroup, sequenceForTeaching,
+  planLevel, positionGroup, repeatReformerMain, sameSequenceSection, sequenceForTeaching,
   suggestMovements, syncMovementImage, updatePlanSequence, classReadiness, inspectClassReadiness, selectionDuration, sideLabel, workingSide,
   type ClassPlan, type ClassType, type LibraryMovement, type Phase, type PlanBrief,
   type PlanMovement, type SequenceMode, type SideSelection, type WorkingSide, type ReadinessReport,
@@ -89,8 +89,9 @@ import { useKeepAwake } from "expo-keep-awake";
 import * as SecureStore from "expo-secure-store";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Calendar, type DateData } from "react-native-calendars";
-import { GestureHandlerRootView } from "react-native-gesture-handler";
+import { GestureDetector, GestureHandlerRootView, useNativeGesture, usePanGesture } from "react-native-gesture-handler";
 import Swipeable from "react-native-gesture-handler/ReanimatedSwipeable";
+import { useSequenceDrag } from "./src/useSequenceDrag";
 import {
   SafeAreaProvider,
   useSafeAreaInsets,
@@ -108,6 +109,7 @@ import {
   ChevronRight,
   Clock3,
   Ellipsis,
+  GripVertical,
   Heart,
   House,
   ImagePlus,
@@ -129,6 +131,7 @@ import {
 } from "lucide-react-native";
 import {
   createContext,
+  Fragment,
   memo,
   useCallback,
   useContext,
@@ -138,6 +141,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ComponentProps,
 } from "react";
 import {
   Animated,
@@ -155,7 +159,6 @@ import {
   TextInput,
   useWindowDimensions,
   View,
-  type ImageStyle,
   type ViewStyle,
   type StyleProp,
 } from "react-native";
@@ -725,7 +728,7 @@ const deleteOwnedMovementImage = async (imageUri: string | undefined) => {
 
 function MovementVisual({ movement, style, label, resizeMode }: {
   movement: Pick<PlanMovement, "id" | "position" | "sourceMovementId" | "imageUri">;
-  style: StyleProp<ImageStyle>;
+  style: ComponentProps<typeof Image>["style"];
   label: string;
   resizeMode?: "cover" | "contain";
 }) {
@@ -2108,7 +2111,7 @@ function InstructorHome({
               />
               <View style={s.time}>
                 <Text style={s.timeText}>{slot.time}</Text>
-                <Text style={s.duration}>45 min</Text>
+                <Text style={s.duration}>{classDurationMinutes(slot.classType)} min</Text>
               </View>
               <View style={s.flex}>
                 <Text style={s.level}>{scheduledClassLabel(slot)}</Text>
@@ -2266,10 +2269,8 @@ function AssignPlan({
       isFutureScheduleSlot(slot, now) &&
       bookingMatchesPlan(slot, plan),
   ).sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`));
-  const nextAvailable = useMemo(
-    () => nextAvailableClassSlot(schedule, now),
-    [now, schedule],
-  );
+  const classType = classTypeForEquipment(plan.brief.equipment);
+  const nextAvailable = nextAvailableClassSlot(schedule, now, classType);
   const confirmAssignment = (slot: ScheduledClass, selectedPlan: ClassPlan) => {
     if (slot.planId === selectedPlan.id) return;
     const assignedPlan = reviewedPlans.find(
@@ -2347,8 +2348,7 @@ function AssignPlan({
             <View style={s.emptyCard}>
               <Text style={s.moveTitle}>No reviewed plans yet</Text>
               <Text style={s.sub}>
-                Create, review and save a valid 45-minute plan before assigning
-                it.
+                Create, review and save a plan before assigning it.
               </Text>
               <Main label="Create Plan" onPress={create} />
             </View>
@@ -2368,7 +2368,7 @@ function AssignPlan({
                 {classDateLabel(nextAvailable.date, true)} at {nextAvailable.time}
               </Text>
               <Text style={s.sub}>
-                {planLevel(plan)} {classTypeForEquipment(plan.brief.equipment)} / 45 min
+                {planLevel(plan)} {classType} / {classDurationMinutes(classType)} min
               </Text>
             </View>
             <Pressable
@@ -2396,7 +2396,7 @@ function AssignPlan({
               >
                 <View style={s.time}>
                   <Text style={s.timeText}>{slot.time}</Text>
-                  <Text style={s.duration}>45 min</Text>
+                  <Text style={s.duration}>{classDurationMinutes(slot.classType)} min</Text>
                 </View>
                 <View style={s.flex}>
                   <Text style={s.moveTitle}>{scheduledClassLabel(slot)}</Text>
@@ -2458,10 +2458,10 @@ function ScheduleManager({
             (slot) =>
               slot.id !== editingId &&
               slot.status !== "CANCELLED" &&
-              scheduleSlotsOverlap({ date, time: option }, slot),
+              scheduleSlotsOverlap({ date, time: option, classType }, slot),
           ),
       ),
-    [date, editingId, now, schedule],
+    [classType, date, editingId, now, schedule],
   );
   const markedDates = useMemo(
     () => ({
@@ -2529,10 +2529,10 @@ function ScheduleManager({
         (slot) =>
           slot.id !== editingId &&
           slot.status !== "CANCELLED" &&
-          scheduleSlotsOverlap({ date, time: clean }, slot),
+          scheduleSlotsOverlap({ date, time: clean, classType }, slot),
       )
     ) {
-      setError("This 45-minute class overlaps another scheduled class.");
+      setError("This class overlaps another scheduled class.");
       return;
     }
     const existing = schedule.find((slot) => slot.id === editingId);
@@ -2712,7 +2712,7 @@ function ScheduleManager({
         >
           <View style={s.time}>
             <Text style={s.timeText}>{slot.time}</Text>
-            <Text style={s.duration}>45 min</Text>
+            <Text style={s.duration}>{classDurationMinutes(slot.classType)} min</Text>
           </View>
           <View style={s.flex}>
             <Text style={s.moveTitle}>{scheduledClassLabel(slot)}</Text>
@@ -2890,10 +2890,12 @@ function ClassTypePicker({
       <View style={s.sequenceModes}>
         {(["Mat", "Reformer"] as const).map((option) => (
           <Pressable key={option} onPress={() => onChange(option)}
-            accessibilityRole="radio" accessibilityState={{ checked: value === option }}
+            accessibilityRole="radio" aria-checked={value === option}
             accessibilityLabel={`${option} class type`}
             style={[s.sequenceMode, value === option && s.sequenceModeOn]}>
-            <Text style={[s.planOptionText, value === option && s.roseText]}>{option}</Text>
+            <Text style={[s.planOptionText, value === option && s.roseText]}>
+              {option} · {classDurationMinutes(option)} min
+            </Text>
           </Pressable>
         ))}
       </View>
@@ -2952,7 +2954,8 @@ function Create({
 
   const submit = () => {
     if (!availableEquipment.length) {
-      showAlert("Choose equipment", "Select an available item or switch to From scratch.");
+      setShowDetails(true);
+      showAlert("Choose equipment", "Select an equipment option for this class.");
       return;
     }
     generate({
@@ -2975,27 +2978,6 @@ function Create({
           ? <Text style={s.sub}>{initialClass.classType ?? "Mat"} class</Text>
           : <ClassTypePicker value={classType} onChange={setClassType} />}
         <View style={s.selectGroup}>
-          <Text style={s.label}>START WITH</Text>
-          <View style={s.sequenceModes}>
-            {[false, true].map((scratch) => (
-              <Pressable
-                key={String(scratch)}
-                accessibilityRole="radio"
-                aria-checked={fromScratch === scratch}
-                onPress={() => setFromScratch(scratch)}
-                style={[s.sequenceMode, fromScratch === scratch && s.sequenceModeOn]}
-              >
-                <Text style={[s.planOptionText, fromScratch === scratch && s.roseText]}>
-                  {scratch ? "From scratch" : "Use template"}
-                </Text>
-              </Pressable>
-            ))}
-          </View>
-          <Text style={s.sub}>
-            {fromScratch ? "Choose each movement yourself." : "Review and edit a ready-made sequence."}
-          </Text>
-        </View>
-        <View style={s.selectGroup}>
           <Text style={s.label}>CLASS LEVEL</Text>
           <View style={s.sequenceModes}>
             {levels.map((option) => (
@@ -3011,34 +2993,54 @@ function Create({
             ))}
           </View>
         </View>
-        <View style={s.selectGroup}>
-          <Text style={s.label}>EQUIPMENT</Text>
-          <View style={s.options}>
-            {classType === "Reformer" ? <Pill label="Reformer" active green /> : null}
-            {equipmentOptions.map((item) => {
-              const selected = equipment.includes(item);
-              return (
-                <Pressable
-                  key={item}
-                  onPress={() => setEquipment((current) => current.includes(item)
-                    ? current.filter((option) => option !== item) : [...current, item])}
-                  style={[s.option, s.planOption, selected && s.optionOn]}
-                  accessibilityRole="checkbox"
-                  aria-checked={selected}
-                >
-                  <Text style={[s.planOptionText, selected && s.roseText]}>{item}</Text>
-                </Pressable>
-              );
-            })}
-          </View>
-          {!equipmentOptions.length ? <Text style={s.sub}>No reviewed equipment options for this level.</Text> : null}
-        </View>
         <PlanDisclosure
-          title="Lesson details"
-          detail={`${week} · ${day} · ${energy}`}
+          title="Plan options"
+          detail={fromScratch ? "From scratch" : "Equipment, lesson and energy"}
           expanded={showDetails}
           toggle={() => setShowDetails(!showDetails)}
         >
+          <View style={s.selectGroup}>
+            <Text style={s.label}>START WITH</Text>
+            <View style={s.sequenceModes}>
+              {[false, true].map((scratch) => (
+                <Pressable
+                  key={String(scratch)}
+                  accessibilityRole="radio"
+                  aria-checked={fromScratch === scratch}
+                  onPress={() => setFromScratch(scratch)}
+                  style={[s.sequenceMode, fromScratch === scratch && s.sequenceModeOn]}
+                >
+                  <Text style={[s.planOptionText, fromScratch === scratch && s.roseText]}>
+                    {scratch ? "From scratch" : "Auto-generate"}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+          </View>
+          <View style={s.selectGroup}>
+            <Text style={s.label}>EQUIPMENT</Text>
+            <View style={s.options}>
+              {classType === "Reformer" ? <Pill label="Reformer" active green /> : null}
+              {equipmentOptions.map((item) => {
+                const selected = equipment.includes(item);
+                return (
+                  <Pressable
+                    key={item}
+                    onPress={() => setEquipment((current) => current.includes(item)
+                      ? current.filter((option) => option !== item) : [...current, item])}
+                    style={[s.option, s.planOption, selected && s.optionOn]}
+                    accessibilityRole="checkbox"
+                    aria-checked={selected}
+                  >
+                    <Text style={[s.planOptionText, selected && s.roseText]}>{item}</Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+            {!equipmentOptions.length && classType === "Mat" ? (
+              <Text style={s.sub}>No reviewed equipment options for this level.</Text>
+            ) : null}
+          </View>
           <View style={s.planDetailFields}>
             <View style={s.flex}>
               <ChoiceSelect label="WEEK" value={week} options={weeks} onChange={setWeek} />
@@ -3066,7 +3068,7 @@ function Create({
         </PlanDisclosure>
       </ScrollView>
       <View style={s.sticky}>
-        <Main label={fromScratch ? "Build Sequence" : "Review Sequence"} onPress={submit} />
+        <Main label={fromScratch ? "Build Sequence" : `Generate ${classDurationMinutes(classType)}-Minute Class`} onPress={submit} />
       </View>
     </View>
   );
@@ -3086,8 +3088,9 @@ function PlanDate({
   const [date, setDate] = useState(brief.scheduledDate ?? dateKeyFromOffset(1));
   const [time, setTime] = useState(brief.scheduledTime ?? "09:00");
   const now = useLiveNow();
+  const classType = classTypeForEquipment(brief.equipment);
   const options = scheduleTimeOptions(date, now).filter((time) =>
-    !schedule?.some((slot) => slot.status !== "CANCELLED" && scheduleSlotsOverlap({ date, time }, slot)));
+    !schedule?.some((slot) => slot.status !== "CANCELLED" && scheduleSlotsOverlap({ date, time, classType }, slot)));
   const startTime = options.includes(time) ? time : options[0] ?? "";
   const dateLabel = !booking && brief.scheduledDate && brief.scheduledTime
     ? `${classDateLabel(brief.scheduledDate, true)} at ${brief.scheduledTime}` : undefined;
@@ -3176,7 +3179,7 @@ function Generated({
         scheduleSlotStartsAt(slot).getTime() + durationMs > now.getTime(),
     )
     .sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`))[0];
-  const nextAvailable = nextAvailableClassSlot(schedule, now);
+  const nextAvailable = nextAvailableClassSlot(schedule, now, classTypeForEquipment(plan.brief.equipment));
   const scheduleLabel = nextClass ? "Schedule Another" : "Schedule Class";
   const versionBooking = plan.sourcePlanId && schedule.find((slot) =>
     slot.planId === plan.sourcePlanId && slot.status !== "CANCELLED" && slot.status !== "IN PROGRESS" &&
@@ -3210,10 +3213,12 @@ function Generated({
             {plan.brief.scheduledTime}
           </Text>
         ) : null}
-        <Text style={s.sub}>
-          {plan.brief.energy} · {plan.brief.equipment.join(", ")} ·{" "}
-          {fmt(planTotal(plan))}
-        </Text>
+        <View style={s.row}>
+          <Text style={[s.sub, s.flex]}>
+            {plan.brief.energy} · {plan.brief.equipment.join(", ")}
+          </Text>
+          <Pill label={valid ? "READY" : "NEEDS REVIEW"} active green={valid} />
+        </View>
         <View style={s.planMeasureRow}>
           <View style={s.planMeasure}>
             <Text style={s.planMeasureValue}>{plan.movements.length}</Text>
@@ -3221,22 +3226,8 @@ function Generated({
           </View>
           <View style={s.planMeasure}>
             <Text style={s.planMeasureValue}>{fmt(planTotal(plan))}</Text>
-            <Text style={s.planMeasureLabel}>TOTAL CLASS</Text>
+            <Text style={s.planMeasureLabel}>TOTAL TIME</Text>
           </View>
-        </View>
-        <View style={s.timing}>
-          <View>
-            <Text style={s.duration}>Timing check</Text>
-            <Text style={s.total}>
-              {fmt(planTotal(plan))}{" "}
-              <Text style={s.breakdown}>
-                {fmt(phaseTotal(plan, "Warm-up"))} +{" "}
-                {fmt(phaseTotal(plan, "Main"))} +{" "}
-                {fmt(phaseTotal(plan, "Cool-down"))}
-              </Text>
-            </Text>
-          </View>
-          <Pill label={valid ? "VALID" : "CHECK"} active green={valid} />
         </View>
         {(["Warm-up", "Main", "Cool-down"] as Phase[]).map((phase) => {
           const phaseMoves = plan.movements.filter(
@@ -3261,7 +3252,9 @@ function Generated({
         {saved && valid && versionBooking ? (
           <Outline label="Use This Version for a Booking" onPress={() => schedulePlan(versionBooking.id)} />
         ) : null}
-        {saved && valid && readiness.warnings.length > 0 ? (
+        {!saved && isLegacyReformerPlan(plan) ? (
+          <Outline label="Update to 50-Minute Class" onPress={rebuild} />
+        ) : saved && valid && readiness.warnings.length > 0 ? (
           <Outline label="Rebuild as Draft" onPress={rebuild} />
         ) : null}
       </ScrollView>
@@ -3278,7 +3271,7 @@ function Generated({
             <Main
               label={
                 saved
-                  ? valid ? scheduleLabel : "Rebuild as Draft"
+                  ? valid ? scheduleLabel : isLegacyReformerPlan(plan) ? "Update to 50-Minute Class" : "Rebuild as Draft"
                   : plan.brief.scheduledDate
                     ? "Save & Schedule"
                     : "Save Plan"
@@ -3296,12 +3289,95 @@ function Generated({
     </View>
   );
 }
+type SequenceDragHandleProps = {
+  index: number;
+  enabled: boolean;
+  active: boolean;
+  scrollGesture: ReturnType<typeof useNativeGesture>;
+  drag: ReturnType<typeof useSequenceDrag>;
+};
+
+function NativeSequenceDragHandle({
+  index,
+  enabled,
+  active,
+  scrollGesture,
+  drag,
+}: SequenceDragHandleProps) {
+  const startY = useRef(0);
+  const pan = usePanGesture({
+    enabled,
+    minDistance: 4,
+    maxPointers: 1,
+    block: scrollGesture,
+    runOnJS: true,
+    onBegin: (event) => { startY.current = event.absoluteY; },
+    onActivate: (event) => drag.start(index, event.absoluteY, startY.current),
+    onUpdate: (event) => drag.track(index, event.absoluteY),
+    onDeactivate: (event) => drag.end(index, event.absoluteY, event.canceled),
+  });
+  return (
+    <GestureDetector gesture={pan} touchAction="none" userSelect="none">
+      <View collapsable={false} testID={`sequence-drag-${index}`}
+        style={[s.sequenceDragHandle, active && s.sequenceDragHandleActive, !enabled && s.disabled]}>
+        <GripVertical color={C.rose} size={20} />
+      </View>
+    </GestureDetector>
+  );
+}
+
+function WebSequenceDragHandle({ index, enabled, active, drag }: SequenceDragHandleProps) {
+  const pointer = useRef<{ id: number; y: number; dragging: boolean } | null>(null);
+  const finish = (id: number, y: number, canceled: boolean) => {
+    if (pointer.current?.id !== id) return;
+    if (pointer.current.dragging) drag.end(index, y, canceled);
+    pointer.current = null;
+  };
+
+  return (
+    <div
+      aria-hidden="true"
+      data-testid={`sequence-drag-${index}`}
+      style={{
+        display: "flex", flexShrink: 0, alignItems: "center", justifyContent: "center",
+        width: 44, height: 44, marginInline: -6, borderRadius: 10,
+        backgroundColor: active ? C.pale : undefined,
+        cursor: active ? "grabbing" : enabled ? "grab" : undefined,
+        opacity: enabled ? 1 : 0.45,
+        touchAction: enabled ? "none" : "auto", userSelect: "none",
+      }}
+      onPointerDown={(event) => {
+        if (!enabled || !event.isPrimary || event.button !== 0) return;
+        pointer.current = { id: event.pointerId, y: event.clientY, dragging: false };
+        event.currentTarget.setPointerCapture(event.pointerId);
+      }}
+      onPointerMove={(event) => {
+        const current = pointer.current;
+        if (current?.id !== event.pointerId) return;
+        if (!current.dragging && Math.abs(event.clientY - current.y) >= 4) {
+          current.dragging = true;
+          drag.start(index, event.clientY, current.y);
+        }
+        if (current.dragging) drag.track(index, event.clientY);
+      }}
+      onPointerUp={(event) => finish(event.pointerId, event.clientY, false)}
+      onPointerCancel={(event) => finish(event.pointerId, event.clientY, true)}
+      onLostPointerCapture={(event) => finish(event.pointerId, event.clientY, true)}
+    >
+      <GripVertical color={C.rose} size={20} />
+    </div>
+  );
+}
+
+const SequenceDragHandle = Platform.OS === "web" ? WebSequenceDragHandle : NativeSequenceDragHandle;
+
 function Classes({
   plan,
   change,
   open,
   back,
   save,
+  rebuild,
   setClassDate,
   library,
   add,
@@ -3317,6 +3393,7 @@ function Classes({
   open: (phase: Phase) => void;
   back: () => void;
   save: () => void;
+  rebuild: () => void;
   setClassDate: (slot?: { date: string; time: string }) => void;
   library: LibraryMovement[];
   add: (movement: LibraryMovement, phase: Phase) => void;
@@ -3333,6 +3410,7 @@ function Classes({
   const [showChecks, setShowChecks] = useState(false);
   const [showOrder, setShowOrder] = useState(false);
   const sequenceScroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const scrollGesture = useNativeGesture({ enabled: Platform.OS !== "web" });
   const visible = plan.movements
     .map((movement, index) => ({ movement, index }))
     .filter((item) => filter === "All" || item.movement.phase === filter);
@@ -3347,29 +3425,29 @@ function Classes({
     if (!valid) setShowChecks(true);
   }, [valid]);
   const phase = filter === "All" ? nextPlanningPhase(plan) : filter;
+  const classType = classTypeForEquipment(plan.brief.equipment);
   const suggestions = suggestMovements(plan, library, phase);
-  const fittedPhase = fitPhaseTiming(plan.movements, phase);
+  const fittedPhase = fitPhaseTiming(plan.movements, phase, classType);
+  const repeatedMain = plan.status === "draft" && phase === "Main"
+    ? repeatReformerMain(plan) : plan.movements;
   const phaseIssues = issues.filter((issue) => filter === "All" || issue.phase === phase);
   const editingSource = draftMovement
     ? library.find((item) => item.id === movementSourceId(draftMovement))
     : undefined;
-  const allowedPhases = editingSource?.phases?.length
+  const allowedPhases = draftMovement?.round ? [draftMovement.phase] : editingSource?.phases?.length
     ? [...new Set<Phase>([draftMovement!.phase, ...editingSource.phases])]
     : PHASES;
   const applyChange = (movements: PlanMovement[], nextMode = mode) =>
     change(nextMode === "auto" ? orderMovementsByPosition(movements) : movements, nextMode);
-  const move = (index: number, direction: -1 | 1) => {
-    const target = index + direction;
-    if (
-      target < 0 ||
-      target >= plan.movements.length ||
-      plan.movements[target].phase !== plan.movements[index].phase
-    )
-      return;
+  const move = (index: number, target: number) => {
+    if (index === target || !plan.movements[index] ||
+        !sameSequenceSection(plan.movements[index], plan.movements[target])) return;
     const next = [...plan.movements];
-    [next[index], next[target]] = [next[target], next[index]];
+    const [movement] = next.splice(index, 1);
+    next.splice(target, 0, movement);
     applyChange(next, "manual");
   };
+  const drag = useSequenceDrag(plan.movements, filter, sequenceScroll, move);
   const replace = (index: number) => {
     const choices = catalogueReplacementChoices(plan, index, library);
     if (!choices.length) {
@@ -3388,17 +3466,17 @@ function Classes({
   const remove = (index: number) =>
     applyChange(plan.movements.filter((_, i) => i !== index));
   const canMoveEarlier = (index: number) =>
-    index > 0 && plan.movements[index - 1].phase === plan.movements[index].phase;
+    sameSequenceSection(plan.movements[index], plan.movements[index - 1]);
   const canMoveLater = (index: number) =>
-    index < plan.movements.length - 1 && plan.movements[index + 1].phase === plan.movements[index].phase;
+    sameSequenceSection(plan.movements[index], plan.movements[index + 1]);
   const openMovementActions = (index: number) => {
     const actions: DialogAction[] = [];
     const movement = plan.movements[index];
     const source = library.find((item) => item.id === movementSourceId(movement));
     if (source?.reviewStatus === "needs-review")
       actions.push({ text: "Review Movement", onPress: () => reviewMovement(source, movement.phase) });
-    if (canMoveEarlier(index)) actions.push({ text: "Move Earlier", onPress: () => move(index, -1) });
-    if (canMoveLater(index)) actions.push({ text: "Move Later", onPress: () => move(index, 1) });
+    if (canMoveEarlier(index)) actions.push({ text: "Move Earlier", onPress: () => move(index, index - 1) });
+    if (canMoveLater(index)) actions.push({ text: "Move Later", onPress: () => move(index, index + 1) });
     actions.push(
       { text: "Replace Movement", onPress: () => replace(index) },
       { text: "Remove Movement", onPress: () => remove(index), style: "destructive" },
@@ -3436,7 +3514,7 @@ function Classes({
     closeEditor();
   };
   const phaseStatus = (phase: Phase) => {
-    const difference = phaseTotal(plan, phase) - phaseTarget(phase);
+    const difference = phaseTotal(plan, phase) - phaseTarget(phase, classType);
     if (difference === 0) return "On target";
     return `${fmt(Math.abs(difference))} ${difference > 0 ? "over" : "short"}`;
   };
@@ -3477,7 +3555,19 @@ function Classes({
           })}
         </View>
       </View>
-      <ScrollView ref={sequenceScroll} style={s.flex} contentContainerStyle={s.sequencePage}>
+      <View ref={drag.viewport} collapsable={false} style={s.flex}>
+      <GestureDetector gesture={scrollGesture} touchAction="pan-y">
+      <ScrollView
+        ref={sequenceScroll}
+        testID="class-sequence-scroll"
+        style={s.flex}
+        contentContainerStyle={s.sequencePage}
+        scrollEventThrottle={16}
+        removeClippedSubviews={false} // cspell:ignore Subviews
+        scrollEnabled={Platform.OS === "web" || drag.position === null}
+        onScroll={(event) => drag.scroll(event.nativeEvent.contentOffset.y)}
+        onContentSizeChange={(_width, height) => drag.resize(height)}
+      >
         <View style={s.row}>
           <Text style={s.blockTitle}>{filter === "All" ? "All movements" : phase}</Text>
           {filter !== "All" ? (
@@ -3485,6 +3575,9 @@ function Classes({
           ) : null}
         </View>
         {notice ? <Text accessibilityLiveRegion="polite" style={s.sequenceNotice}>{notice}</Text> : null}
+        {isLegacyReformerPlan(plan) ? (
+          <Outline label="Update to 50-Minute Class" onPress={rebuild} />
+        ) : null}
         {phaseIssues.map(({ message, movementId }) => {
           const index = movementId ? plan.movements.findIndex((movement) => movement.id === movementId) : -1;
           return index < 0 ? <Text key={message} style={s.readinessError}>{message}</Text>
@@ -3501,15 +3594,39 @@ function Classes({
           {fittedPhase !== plan.movements ? (
             <Pressable onPress={() => applyChange(fittedPhase)}
               style={s.addMovementButton} accessibilityRole="button"
-              accessibilityLabel={`Fit ${phase.toLowerCase()} to ${fmt(phaseTarget(phase))}`}>
-              <Text style={s.addMovementText}>Fit to {fmt(phaseTarget(phase))}</Text>
+              accessibilityLabel={`Fit ${phase.toLowerCase()} to ${fmt(phaseTarget(phase, classType))}`}>
+              <Text style={s.addMovementText}>Fit to {fmt(phaseTarget(phase, classType))}</Text>
             </Pressable>
           ) : null}
         </View>
+        {repeatedMain !== plan.movements ? (
+          <Outline label="Repeat Main as Round 2" onPress={() => applyChange(repeatedMain)} />
+        ) : null}
         {plan.status === "draft" ? <PlanDate brief={plan.brief} change={setClassDate} /> : null}
         {!visible.length ? <Text style={s.empty}>No movements in {filter === "All" ? "this class" : phase.toLowerCase()} yet.</Text> : null}
+        {visible.some(({ index }) => canMoveEarlier(index) || canMoveLater(index)) ? (
+          <Text style={s.sub}>Drag the handles to reorder movements.</Text>
+        ) : null}
         {visible.map(({ movement, index }) => (
-          <View key={`${movement.id}-${index}`} style={s.move}>
+          <Fragment key={`${movement.id}-${index}`}>
+          {movement.round && movement.round !== plan.movements[index - 1]?.round ? (
+            <Text style={s.blockTitle} accessibilityRole="header">Main · Round {movement.round}</Text>
+          ) : null}
+          <Animated.View
+            onLayout={(event) => drag.layout(index, movement.id, event.nativeEvent.layout)}
+            style={[s.move, drag.position?.from === index && [
+              s.sequenceDraggedRow,
+              { transform: [{ translateY: drag.translation }] },
+            ]]}
+          >
+            <SequenceDragHandle index={index} enabled={canMoveEarlier(index) || canMoveLater(index)}
+              active={drag.position?.from === index} scrollGesture={scrollGesture} drag={drag} />
+            {drag.position?.to === index && drag.position.from !== index ? (
+              <View pointerEvents="none" style={[
+                s.sequenceDropLine,
+                drag.position.from > index ? s.sequenceDropBefore : s.sequenceDropAfter,
+              ]} />
+            ) : null}
             <Pressable onPress={() => beginEdit(index)} style={s.editorMain}
               accessibilityRole="button" accessibilityLabel={`Edit ${movementLabel(movement)}`}>
               <View style={s.sequenceThumbnail}>
@@ -3535,7 +3652,8 @@ function Classes({
                 accessibilityRole="button" accessibilityLabel={`Actions for ${movementLabel(movement)}`}>
                 <Ellipsis size={20} color={C.rose} />
               </Pressable>
-          </View>
+          </Animated.View>
+          </Fragment>
         ))}
         {suggestions.length > 0 ? (
         <View style={s.suggestions}>
@@ -3578,6 +3696,8 @@ function Classes({
           </View>
         </PlanDisclosure>
       </ScrollView>
+      </GestureDetector>
+      </View>
       <View style={s.sequenceFooter}>
         <PlanDisclosure
           title="Class checks"
@@ -3771,14 +3891,11 @@ function Plans({
       .sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`)),
     [now, schedule],
   );
-  const nextAvailable = useMemo(
-    () => nextAvailableClassSlot(schedule, now),
-    [now, schedule],
-  );
   const nextClassForPlan = (planId: string) =>
     upcomingSchedule.find((slot) => slot.planId === planId);
-  const scheduleLabelForPlan = (planId: string) => {
-    const nextClass = nextClassForPlan(planId);
+  const scheduleLabelForPlan = (savedPlan: ClassPlan) => {
+    const nextClass = nextClassForPlan(savedPlan.id);
+    const nextAvailable = nextAvailableClassSlot(schedule, now, classTypeForEquipment(savedPlan.brief.equipment));
     return nextClass
       ? `Next class: ${classDateLabel(nextClass.date, true)} at ${nextClass.time}`
       : `Next available: ${classDateLabel(nextAvailable.date, true)} at ${nextAvailable.time}`;
@@ -3885,7 +4002,7 @@ function Plans({
                 {saved.brief.week} · {saved.brief.day} · v{saved.version}
               </Text>
               <Text style={s.duration}>
-                {scheduleLabelForPlan(saved.id)}
+                {scheduleLabelForPlan(saved)}
               </Text>
             </View>
             <View style={s.savedPlanRight}>
@@ -4877,7 +4994,7 @@ function CustomMovement({
       position,
       level,
       equipment: equipment.trim() || "None",
-      duration: MOVEMENT_DURATION_SECONDS,
+      duration: movementDurationSeconds(classTypeForEquipment(equipment)),
       cues: cue.split("\n").map((line) => line.trim()).filter(Boolean),
       formCheck: formCheck.trim(),
       phases,
@@ -5771,7 +5888,7 @@ function ManagePlan({
         isFutureScheduleSlot(slot, now),
     )
     .sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`))[0];
-  const nextAvailable = nextAvailableClassSlot(schedule, now);
+  const nextAvailable = nextAvailableClassSlot(schedule, now, classTypeForEquipment(plan.brief.equipment));
   const saveName = () => {
     if (!name.trim()) {
       setError("Enter a plan name.");
@@ -5908,6 +6025,7 @@ function TeachingCountdowns({
   ref: React.Ref<UpdateTeachingTime>;
 }) {
   const [time, setTime] = useState(initialTime);
+  const timeIsUp = time.classSeconds <= 0;
   // Only the countdowns need to render on every tick.
   useImperativeHandle(ref, () => setTime, []);
   return (
@@ -5922,11 +6040,13 @@ function TeachingCountdowns({
         </View>
       </View>
       <View style={[s.teachTimerBlock, compact && s.teachTimerBlockCompact]}>
-        <View style={s.teachTimerIcon}>
-          <Clock3 size={16} color={C.sage} />
+        <View style={[s.teachTimerIcon, timeIsUp && s.teachTimerMovementIcon]}>
+          <Clock3 size={16} color={timeIsUp ? C.rose : C.sage} />
         </View>
         <View style={s.teachTimerCopy}>
-          <Text style={s.teachTimerLabel}>Class left</Text>
+          <Text style={[s.teachTimerLabel, timeIsUp && s.teachMovementTime]} accessibilityLiveRegion="polite">
+            {timeIsUp ? "Class time is up" : "Class left"}
+          </Text>
           <Text style={s.teachTimer}>{fmt(Math.ceil(time.classSeconds))}</Text>
         </View>
       </View>
@@ -6217,7 +6337,8 @@ function TeachingSession({
         ]}
       >
         <View style={s.movementCardHeader}>
-          <Pill label={current.phase === "Main" ? "Main sequence" : current.phase} active />
+          <Pill label={current.round ? `Main · Round ${current.round}` :
+            current.phase === "Main" ? "Main sequence" : current.phase} active />
           <Pill label={current.position} active green />
         </View>
         <Text style={[
@@ -6313,10 +6434,15 @@ function TeachingSession({
         accessibilityLabel={upcoming ? `Next movement: ${upcoming.title}` : "Finish class and view summary"}
       >
         <View style={s.flex}>
-          <Text style={[s.label, veryCompactTeachingView && s.upNextTextVeryCompact]}>
-            {upcoming ? "UP NEXT" : "FINAL MOVEMENT"}
-          </Text>
-          <Text style={[s.outlineText, s.upText, veryCompactTeachingView && s.upTextVeryCompact]} numberOfLines={1}>
+          {upcoming ? (
+            <Text style={[s.label, veryCompactTeachingView && s.upNextTextVeryCompact]}>UP NEXT</Text>
+          ) : null}
+          <Text
+            style={upcoming
+              ? [s.outlineText, s.upText, veryCompactTeachingView && s.upTextVeryCompact]
+              : s.mainText}
+            numberOfLines={1}
+          >
             {upcoming
               ? upcoming.title
               : "Finish & View Summary"}
@@ -6354,7 +6480,7 @@ function TeachingSession({
             </View>
           </View>
         ) : (
-          <ChevronRight size={20} color={C.rose} />
+          <ChevronRight size={20} color={C.white} />
         )}
       </Pressable>
       <Pressable
@@ -6749,13 +6875,13 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     }
     proceed();
   };
-  const openNewDraft = (draft: ClassPlan) => withDraftSlot(draft.id, () => {
+  const openNewDraft = (draft: ClassPlan, destination: "editor" | "generated" = "editor") => withDraftSlot(draft.id, () => {
     setEditorPhase("Warm-up");
     setSequenceHistory([]);
     setSequenceNotice("");
     setLibraryPlanPhase(undefined);
     showDraft(draft);
-    setScreen("editor");
+    setScreen(destination);
   });
   const duplicatePlan = (source: ClassPlan) => {
     const draft: ClassPlan = {
@@ -6773,7 +6899,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     openNewDraft(draft);
   };
   const rebuildPlan = (source: ClassPlan) => {
-    const draft = createPlan({
+    const draft = createPlan(source.status === "draft" ? source.brief : {
       ...source.brief,
       scheduledDate: undefined,
       scheduledTime: undefined,
@@ -6783,6 +6909,14 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
         "More reviewed movements needed",
         "The library could not build a complete class with this level and equipment. Edit the sequence or try a different class setup.",
       );
+      return;
+    }
+    if (source.status === "draft") {
+      changeSequence(draft.movements, "auto", () => {
+        setSequenceNotice("Reformer timing updated. Use Undo to restore your previous sequence.");
+        setEditorPhase("All");
+        setScreen("editor");
+      });
       return;
     }
     setAssignmentSlotId(undefined);
@@ -6828,6 +6962,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
       const proposed = {
         date: plan.brief.scheduledDate,
         time: plan.brief.scheduledTime,
+        classType: classTypeForEquipment(plan.brief.equipment),
       };
       if (!isFutureScheduleSlot(proposed, new Date())) {
         showAlert("Choose a future time", "Change the class date and time, or choose Schedule Later.");
@@ -7002,10 +7137,11 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
   const schedulePlanAt = (proposed?: { date: string; time: string }) => {
     if (plan.status !== "saved" || !classReadiness(plan, libraryMovements).ready)
       return;
-    const { date, time } = proposed ?? nextAvailableClassSlot(schedule, new Date());
+    const classType = classTypeForEquipment(plan.brief.equipment);
+    const { date, time } = proposed ?? nextAvailableClassSlot(schedule, new Date(), classType);
     if (!isFutureScheduleSlot({ date, time }, new Date()) ||
-        schedule.some((slot) => slot.status !== "CANCELLED" && scheduleSlotsOverlap({ date, time }, slot))) {
-      showAlert("Class time unavailable", "Choose a future time that leaves 45 minutes for this class.");
+        schedule.some((slot) => slot.status !== "CANCELLED" && scheduleSlotsOverlap({ date, time, classType }, slot))) {
+      showAlert("Class time unavailable", `Choose a future time that leaves ${classDurationMinutes(classType)} minutes for this class.`);
       return;
     }
     const slot: ScheduledClass = {
@@ -7013,7 +7149,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
       date,
       time,
       level: planLevel(plan),
-      classType: classTypeForEquipment(plan.brief.equipment),
+      classType,
       lesson: `${plan.brief.week} · ${plan.brief.day}`,
       status: "READY",
       planId: plan.id,
@@ -7187,7 +7323,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
       return;
     }
     if (phaseRemaining({ ...plan, movements }, phase) < 0) {
-      const fitted = fitPhaseTiming(movements, phase);
+      const fitted = fitPhaseTiming(movements, phase, classTypeForEquipment(plan.brief.equipment));
       if (fitted === movements) {
         showAlert("Phase is full", "Replace or remove a movement before adding this one.");
         return;
@@ -7429,7 +7565,12 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     const ownProfile = stored.account?.email?.toLowerCase() === owner.email.toLowerCase() ? stored.account : undefined;
     const removedIds = stored.deletedMovementIds ?? [];
     const library = mergeLibraryCatalog(initialLibrary, stored.libraryMovements ?? [], removedIds, retiredMovementIds);
-    const currentPlan = stored.plan ? fillMissingPlanCues(stored.plan, library) : fallbackPlan ?? createDefaultPlan(library);
+    let currentPlan = stored.plan ? fillMissingPlanCues(stored.plan, library) : fallbackPlan ?? createDefaultPlan(library);
+    if (currentPlan.status === "draft" && currentPlan.version === 1 && currentPlan.sequenceMode === "auto" &&
+        isLegacyReformerPlan(currentPlan) && PHASES.every((phase) => phaseTotal(currentPlan, phase) === phaseTarget(phase))) {
+      const updated = createCataloguePlan(currentPlan.brief, library, currentPlan.id);
+      if (classReadiness(updated, library).ready) currentPlan = { ...currentPlan, movements: updated.movements };
+    }
     const active = stored.activeTeachingSession;
     return {
       account: { ...owner, name: ownProfile?.name ?? owner.name, phone: ownProfile?.phone ?? owner.phone },
@@ -8752,7 +8893,10 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
                   onConfirm: () => openNewDraft(draft),
                   Icon: Info,
                 });
-              } else openNewDraft(draft);
+              } else {
+                const ready = !fromScratch && classReadiness(draft, libraryMovements).ready;
+                openNewDraft(draft, ready ? "generated" : "editor");
+              }
             }}
           />
         ) : null}
@@ -8853,6 +8997,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
             filter={editorPhase}
             setFilter={setEditorPhase}
             save={savePlan}
+            rebuild={() => rebuildPlan(plan)}
             back={() => plan.status === "saved" ? setScreen("generated") : select("classes")}
             setClassDate={(slot) => showDraft({
               ...plan,
@@ -9445,16 +9590,6 @@ const s = StyleSheet.create({
     fontWeight: "900",
     marginTop: 4,
   },
-  timing: {
-    backgroundColor: C.card,
-    borderRadius: 17,
-    padding: 18,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-  },
-  total: { fontSize: 27, color: C.ink, fontWeight: "800" },
-  breakdown: { fontSize: 15, color: C.rose },
   planBlock: {
     minHeight: 101,
     borderRadius: 18,
@@ -9682,6 +9817,19 @@ const s = StyleSheet.create({
   },
   sequenceHeader: { paddingHorizontal: 24, paddingBottom: 12, gap: 8, backgroundColor: C.bg },
   sequencePage: { paddingHorizontal: 24, paddingTop: 4, paddingBottom: 24, gap: 12 },
+  sequenceDragHandle: {
+    width: 44,
+    height: 44,
+    marginHorizontal: -6,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: 10,
+  },
+  sequenceDragHandleActive: { backgroundColor: C.pale },
+  sequenceDraggedRow: { zIndex: 2, elevation: 4, opacity: 0.94 },
+  sequenceDropLine: { position: "absolute", left: 8, right: 8, height: 3, borderRadius: 2, backgroundColor: C.rose },
+  sequenceDropBefore: { top: -7 },
+  sequenceDropAfter: { bottom: -7 },
   sequenceFooter: {
     paddingHorizontal: 16,
     paddingTop: 10,
@@ -10140,7 +10288,7 @@ const s = StyleSheet.create({
     overflow: "hidden",
   },
   upNextVeryCompact: { height: 64, marginTop: 5, paddingLeft: 11, paddingVertical: 3 },
-  upNextComplete: { paddingRight: 14 },
+  upNextComplete: { paddingRight: 14, backgroundColor: C.rose, borderColor: C.rose },
   upText: { fontSize: 13, marginTop: 3 },
   upTextVeryCompact: { marginTop: 1, lineHeight: 16 },
   upNextSide: { color: C.muted, fontSize: 10, marginTop: 2 },

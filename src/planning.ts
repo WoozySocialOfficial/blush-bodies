@@ -5,6 +5,8 @@ export type WorkingSide = "left" | "right" | "alternating";
 export type ClassLevel = "Beginner" | "Intermediate" | "Advanced";
 export type ClassType = "Mat" | "Reformer";
 export const MOVEMENT_DURATION_SECONDS = 75;
+const REFORMER_MOVEMENT_SECONDS = 60;
+export const classDurationMinutes = (type: ClassType = "Mat") => type === "Reformer" ? 50 : 45;
 const MAX_FITTED_CARD_SECONDS = 5 * 60;
 export type PlanBrief = {
   program: string;
@@ -23,6 +25,7 @@ export type PlanMovement = {
   side?: WorkingSide;
   requiresPair?: boolean;
   pairId?: string;
+  round?: number;
   title: string;
   position: string;
   duration: number;
@@ -122,7 +125,7 @@ export const mergeLibraryCatalog = (
     }),
     ...catalog.filter((movement) =>
       !deleted.has(movement.id) && !existing.has(movement.id)),
-  ].map((movement) => ({ ...movement, duration: MOVEMENT_DURATION_SECONDS }));
+  ].map((movement) => ({ ...movement, duration: movementDurationSeconds(classTypeForEquipment(movement.equipment)) }));
 };
 
 export const syncMovementImage = (
@@ -138,11 +141,31 @@ export const syncMovementImage = (
 });
 
 export const PHASES: Phase[] = ["Warm-up", "Main", "Cool-down"];
-export const phaseTarget = (phase: Phase) => phase === "Main" ? 2100 : 300;
+export const phaseTarget = (phase: Phase, type: ClassType = "Mat") =>
+  (phase === "Main" ? classDurationMinutes(type) - 10 : 5) * 60;
+export const reformerRoundSeconds = phaseTarget("Main", "Reformer") / 2;
+
+export const repeatReformerMain = (plan: ClassPlan) => {
+  if (classTypeForEquipment(plan.brief.equipment) !== "Reformer") return plan.movements;
+  const main = plan.movements.filter((move) => move.phase === "Main");
+  if (main.length * REFORMER_MOVEMENT_SECONDS !== reformerRoundSeconds ||
+      main.some((move) => move.round || move.duration !== REFORMER_MOVEMENT_SECONDS)) return plan.movements;
+  const first = main.map((move) => ({ ...move, round: 1 }));
+  const second = main.map((move) => ({
+    ...move, round: 2, id: `${move.id}-round-2`,
+    ...(move.pairId ? { pairId: `${move.pairId}-round-2` } : {}),
+  }));
+  return [
+    ...plan.movements.filter((move) => move.phase === "Warm-up"),
+    ...first,
+    ...second,
+    ...plan.movements.filter((move) => move.phase !== "Warm-up" && move.phase !== "Main"),
+  ];
+};
 export const phaseTotal = (plan: ClassPlan, phase: Phase) =>
   plan.movements.reduce((sum, move) => sum + (move.phase === phase ? move.duration : 0), 0);
 export const phaseRemaining = (plan: ClassPlan, phase: Phase) =>
-  phaseTarget(phase) - phaseTotal(plan, phase);
+  phaseTarget(phase, classTypeForEquipment(plan.brief.equipment)) - phaseTotal(plan, phase);
 export const nextPlanningPhase = (plan: ClassPlan): Phase =>
   PHASES.find((phase) => phaseRemaining(plan, phase) > 0) ?? "Cool-down";
 export const planLevel = (plan: ClassPlan) => {
@@ -156,6 +179,11 @@ export const classTypeForEquipment = (equipment: string | readonly string[]): Cl
   const items = typeof equipment === "string" ? movementEquipment(equipment) : equipment;
   return items.some((item) => item.trim().toLowerCase() === "reformer") ? "Reformer" : "Mat";
 };
+export const movementDurationSeconds = (type: ClassType) =>
+  type === "Reformer" ? REFORMER_MOVEMENT_SECONDS : MOVEMENT_DURATION_SECONDS;
+
+export const sameSequenceSection = (a: PlanMovement, b?: PlanMovement) =>
+  a.phase === b?.phase && a.round === b.round;
 export const bookingMatchesPlan = (
   booking: { level: string; classType?: ClassType },
   plan: ClassPlan,
@@ -218,6 +246,7 @@ export const orderMovementsByPosition = (movements: PlanMovement[]) =>
       if (!groups.has(group)) groups.set(group, groups.size);
     }
     return [...phaseMoves].sort((a, b) =>
+      (a.round ?? 0) - (b.round ?? 0) ||
       positionRank(a.position, phase) - positionRank(b.position, phase) ||
       groups.get(positionGroup(a.position))! - groups.get(positionGroup(b.position))! ||
       families.get(a.pairId ?? movementSourceId(a))! -
@@ -251,7 +280,8 @@ export const updatePlanSequence = (
 });
 
 export const selectionDuration = (movement: LibraryMovement, side: SideSelection = "both") =>
-  MOVEMENT_DURATION_SECONDS * (movement.sideMode === "paired" && side === "both" ? 2 : 1);
+  movementDurationSeconds(classTypeForEquipment(movement.equipment)) *
+  (movement.sideMode === "paired" && side === "both" ? 2 : 1);
 
 export const workingSide = (movement: PlanMovement): WorkingSide | undefined => {
   if (movement.side) return movement.side;
@@ -266,23 +296,42 @@ export const sideLabel = (movement: PlanMovement) => {
     side === "alternating" ? "Alternating sides" : "";
 };
 
-export const movementAddition = (plan: ClassPlan, movement: LibraryMovement, phase: Phase) => {
-  const existing = plan.movements.filter((card) => movementSourceId(card) === movement.id);
-  if (!existing.length) return { side: "both" as const, seconds: MOVEMENT_DURATION_SECONDS };
+const movementAdditionInRound = (plan: ClassPlan, movement: LibraryMovement, phase: Phase, round?: number) => {
+  const existing = plan.movements.filter((card) => movementSourceId(card) === movement.id &&
+    (round === undefined || card.phase !== phase || card.round === round));
+  if (!existing.length) return { side: "both" as const, seconds: selectionDuration(movement, "left"), round };
 
   // A single side can be completed in its original phase at the same duration.
   const [card] = existing;
   const side = workingSide(card);
   if (movement.sideMode === "paired" && existing.length === 1 && card.phase === phase &&
       (side === "left" || side === "right"))
-    return { side: side === "left" ? "right" as const : "left" as const, seconds: card.duration, pairId: card.pairId };
+    return { side: side === "left" ? "right" as const : "left" as const, seconds: card.duration, pairId: card.pairId, round };
+  return null;
+};
+
+export const movementAddition = (plan: ClassPlan, movement: LibraryMovement, phase: Phase, round?: number) => {
+  const inPhase = plan.movements.filter((card) => card.phase === phase);
+  if (round !== undefined || !inPhase.some((card) => card.round))
+    return movementAdditionInRound(plan, movement, phase, round);
+
+  const rounds = [1, 2].map((number) => ({ number, count: inPhase.filter((card) => card.round === number).length }))
+    .sort((a, b) => a.count - b.count);
+  for (const { number, count } of rounds) {
+    const addition = movementAdditionInRound(plan, movement, phase, number);
+    if (!addition) continue;
+    const length = addition.side === "both" && movement.sideMode === "paired" ? 2 : 1;
+    if (addition.side !== "both" || (count + length) * REFORMER_MOVEMENT_SECONDS <= reformerRoundSeconds)
+      return addition;
+  }
   return null;
 };
 
 export const insertMovement = (
   plan: ClassPlan, movement: LibraryMovement, phase: Phase, id: string, selection: SideSelection = "both",
+  round?: number,
 ) => {
-  const addition = movementAddition(plan, movement, phase);
+  const addition = movementAddition(plan, movement, phase, round);
   if (!addition) return plan.movements;
   if (addition.side !== "both") selection = addition.side;
   const sides: (WorkingSide | undefined)[] = movement.sideMode === "paired"
@@ -296,18 +345,21 @@ export const insertMovement = (
     position: movement.sideMode === "paired" && positionGroup(movement.position) === "Side-lying"
       ? side === "left" ? "Right side-lying" : "Left side-lying" : movement.position,
     duration: addition.seconds, phase, cue: movement.cues[0] ?? "", side,
+    ...(addition.round ? { round: addition.round } : {}),
     requiresPair: movement.sideMode === "paired",
     pairId: movement.sideMode === "paired" ? addition.pairId ?? id : undefined,
   }));
   const next = [...plan.movements];
-  const lastInPhase = next.map((move) => move.phase).lastIndexOf(phase);
-  const nextPhase = next.findIndex((move) => PHASES.indexOf(move.phase) > PHASES.indexOf(phase));
+  const lastInPhase = next.findLastIndex((move) => move.phase === phase && move.round === addition.round);
+  const nextPhase = next.findIndex((move) => PHASES.indexOf(move.phase) > PHASES.indexOf(phase) ||
+    (move.phase === phase && (move.round ?? 0) > (addition.round ?? 0)));
   const index = lastInPhase >= 0 ? lastInPhase + 1 : nextPhase >= 0 ? nextPhase : next.length;
   next.splice(index, 0, ...added);
   return plan.sequenceMode === "manual" ? next : orderMovementsByPosition(next);
 };
 
-export const fitPhaseTiming = (movements: PlanMovement[], phase: Phase) => {
+export const fitPhaseTiming = (movements: PlanMovement[], phase: Phase, type: ClassType = "Mat") => {
+  if (type === "Reformer") return movements;
   const cards = movements.filter((card) => card.phase === phase);
   const target = phaseTarget(phase);
   if (cards.length * MAX_FITTED_CARD_SECONDS < target || cards.length > target ||
@@ -349,7 +401,13 @@ export const sequenceWarnings = (movements: PlanMovement[]) => {
   for (const phase of PHASES) {
     const seen = new Set<string>();
     let previous = "";
+    let round: number | undefined;
     for (const move of movements.filter((item) => item.phase === phase)) {
+      if (move.round !== round) {
+        seen.clear();
+        previous = "";
+        round = move.round;
+      }
       const group = positionGroup(move.position);
       if (group !== previous && seen.has(group)) {
         warnings.push(`${phase} returns to ${group.toLowerCase()} after a different position.`);
@@ -362,7 +420,7 @@ export const sequenceWarnings = (movements: PlanMovement[]) => {
   const seen = new Map<string, PlanMovement>();
   const repeated = new Set<string>();
   for (const move of movements) {
-    const key = movementSourceId(move);
+    const key = `${movementSourceId(move)}:${move.round ? `${move.phase}:${move.round}` : ""}`;
     const previous = seen.get(key);
     if (!previous) {
       seen.set(key, move);
@@ -390,6 +448,7 @@ export const suggestMovements = (
   const levels = ["Beginner", "Intermediate", "Advanced"];
   const level = levels.indexOf(planLevel(plan));
   const classType = classTypeForEquipment(plan.brief.equipment);
+  const cardSeconds = movementDurationSeconds(classType);
   const equipment = new Set(plan.brief.equipment.map((item) => item.toLowerCase()));
   const phaseMoves = plan.movements.filter((move) => move.phase === phase);
   const last = phaseMoves[phaseMoves.length - 1];
@@ -415,7 +474,7 @@ export const suggestMovements = (
       const backtrack = !!last && rank < positionRank(last.position, phase);
       const paired = movement.sideMode === "paired";
       const cards = paired ? 2 : 1;
-      const remainder = remaining / MOVEMENT_DURATION_SECONDS - cards;
+      const remainder = remaining / cardSeconds - cards;
       const completesPhase = Number.isInteger(remainder) &&
         remainder <= availableCards - cards && (remainder % 2 === 0 || singles > (paired ? 0 : 1));
       return {
@@ -483,11 +542,14 @@ export const inspectClassReadiness = (plan: ClassPlan, library: LibraryMovement[
     }
   }
   const balanced = new Map<string, { name: string; phase: Phase; left: number[]; right: number[] }>();
+  const reformer = classTypeForEquipment(plan.brief.equipment) === "Reformer";
   for (const move of plan.movements) {
     const flag = (message: string) => addIssue(message, move.phase, move.id);
     if (!PHASES.includes(move.phase)) flag(`${move.title}: choose a valid phase.`);
     if (!Number.isInteger(move.duration) || move.duration <= 0)
       flag(`${move.title}: duration must be a positive number of seconds.`);
+    else if (reformer && move.duration !== REFORMER_MOVEMENT_SECONDS)
+      flag(`${move.title}: set Reformer movement time to 1:00.`);
     if (!move.title.trim() || !move.position.trim() || !move.cue?.trim())
       flag(`${move.title || "Unnamed movement"}: complete the name, position and cue.`);
     const family = movementSourceId(move);
@@ -504,7 +566,7 @@ export const inspectClassReadiness = (plan: ClassPlan, library: LibraryMovement[
         flag(`${move.title}: choose the working side or alternating sides.`);
         continue;
       }
-      const key = `${move.phase}:${family}`;
+      const key = `${move.phase}:${move.round ?? ""}:${family}`;
       if (!balanced.has(key)) balanced.set(key, { name: source?.name ?? move.title, phase: move.phase, left: [], right: [] });
       balanced.get(key)![side].push(move.duration);
     }

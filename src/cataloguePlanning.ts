@@ -1,14 +1,15 @@
 import {
-  MOVEMENT_DURATION_SECONDS, classTypeForEquipment, fitPhaseTiming, insertMovement, movementSourceId,
-  phaseRemaining, planLevel, suggestMovements, workingSide,
+  classTypeForEquipment, fitPhaseTiming, insertMovement, movementDurationSeconds, movementSourceId,
+  phaseRemaining, planLevel, reformerRoundSeconds, repeatReformerMain, suggestMovements, workingSide,
   type ClassPlan, type LibraryMovement, type Phase, type PlanBrief,
 } from "./planning.ts";
 
 export const createCataloguePlan = (brief: PlanBrief, library: LibraryMovement[], id: string): ClassPlan => {
   let plan: ClassPlan = { id, version: 1, brief, status: "draft", sequenceMode: "auto", movements: [] };
-  const starterReformer = classTypeForEquipment(brief.equipment) === "Reformer" && planLevel(plan) === "Beginner";
+  const classType = classTypeForEquipment(brief.equipment);
+  const starterReformer = classType === "Reformer" && planLevel(plan) === "Beginner";
   const eligible = library.filter((move) =>
-    move.cues.length && move.reviewStatus === "reviewed" && (!starterReformer || !move.reference));
+    move.cues.length && move.reviewStatus === "reviewed");
   const energyOffset: Record<string, number> = {
     Flowing: 0,
     Calm: 1,
@@ -21,17 +22,32 @@ export const createCataloguePlan = (brief: PlanBrief, library: LibraryMovement[]
   let count = 0;
   // Reserve warm-up and cool-down movements before filling the larger main phase.
   const phases: Phase[] = ["Warm-up", "Cool-down", "Main"];
-  for (const phase of phases) {
-    while (phaseRemaining(plan, phase) > 0) {
-      const suggestions = suggestMovements(plan, eligible, phase);
+  const fill = (phase: Phase, seconds: number) => {
+    while (seconds > 0) {
+      const suggestions = suggestMovements(plan, eligible, phase, seconds);
       if (!suggestions.length) break;
       const offset = energyOffset[brief.energy] ?? 0;
       const energyIndex = brief.energy === "Strong" ? count * 2 + 1 : offset + count;
       const lessonOffset = Math.floor(lesson / 3 ** (count % 3)) % 3;
       const choice = suggestions[(energyIndex + lessonOffset) % suggestions.length].movement;
       plan = { ...plan, movements: insertMovement(plan, choice, phase, `${id}-${++count}`) };
+      seconds -= movementDurationSeconds(classType) * (choice.sideMode === "paired" ? 2 : 1);
     }
-    plan = { ...plan, movements: fitPhaseTiming(plan.movements, phase) };
+    return seconds;
+  };
+  for (const phase of phases) {
+    const before = plan;
+    const remaining = fill(phase, phaseRemaining(plan, phase));
+    if (starterReformer && phase === "Main" && remaining > 0) {
+      const singlePass = plan;
+      plan = before;
+      if (fill(phase, reformerRoundSeconds) === 0) {
+        plan = { ...plan, movements: repeatReformerMain(plan) };
+      } else {
+        plan = singlePass;
+      }
+    }
+    plan = { ...plan, movements: fitPhaseTiming(plan.movements, phase, classType) };
   }
   return plan;
 };
@@ -43,20 +59,21 @@ const replacementContext = (plan: ClassPlan, index: number, library: LibraryMove
   const side = workingSide(current);
   const paired = side === "left" || side === "right";
   const isPartner = (move: ClassPlan["movements"][number]) =>
-    move.phase === current.phase && movementSourceId(move) === family &&
+    move.phase === current.phase && move.round === current.round && movementSourceId(move) === family &&
     workingSide(move) === (side === "left" ? "right" : "left");
   const linkedPartner = paired && current.pairId
     ? plan.movements.findIndex((move) => isPartner(move) && move.pairId === current.pairId) : -1;
   const partnerIndex = paired && linkedPartner < 0
     ? plan.movements.findIndex(isPartner) : linkedPartner;
   const replacing = (i: number) => i === index || i === partnerIndex;
-  const remaining = plan.movements.filter((_, i) => !replacing(i));
+  const remaining = plan.movements.filter((move, i) => !replacing(i) &&
+    (move.phase !== current.phase || move.round === current.round));
   const candidates = library.filter((move) => move.id !== family &&
     move.reviewStatus === "reviewed" && move.cues.length &&
     (move.sideMode === "paired") === paired);
   const choices = suggestMovements(
     { ...plan, movements: remaining, sequenceMode: "auto" }, candidates, current.phase,
-    MOVEMENT_DURATION_SECONDS * (paired ? 2 : 1),
+    movementDurationSeconds(classTypeForEquipment(plan.brief.equipment)) * (paired ? 2 : 1),
   ).map(({ movement }) => movement);
   return { choices, replacing, paired };
 };
@@ -76,7 +93,11 @@ export const replaceCatalogueMovement = (
     if (!replacing(i)) return move;
     const selectedSide = workingSide(move);
     const [replacement] = insertMovement({ ...plan, movements: [] }, choice, move.phase,
-      `${id}-${i}`, selectedSide === "left" || selectedSide === "right" ? selectedSide : "both");
+      `${id}-${i}`, selectedSide === "left" || selectedSide === "right" ? selectedSide : "both", move.round);
     return { ...replacement, duration: move.duration, pairId: paired ? id : undefined };
   });
 };
+
+export const isLegacyReformerPlan = (plan: ClassPlan) =>
+  classTypeForEquipment(plan.brief.equipment) === "Reformer" &&
+  plan.movements.some((move) => move.duration !== movementDurationSeconds("Reformer"));

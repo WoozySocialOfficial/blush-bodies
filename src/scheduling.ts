@@ -1,7 +1,9 @@
+import { classDurationMinutes, type ClassType } from "./planning.ts";
+
 const localDateKey = (date: Date) =>
   `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 
-type SchedulePoint = { date: string; time: string; status?: string };
+type SchedulePoint = { date: string; time: string; status?: string; classType?: ClassType };
 type ScheduleIdentity = { id: string };
 type ScheduleSlot = ScheduleIdentity & { date: string; time: string };
 type ScheduleAssignment = ScheduleIdentity & { status: string; planId?: string };
@@ -12,11 +14,6 @@ export type ScheduleFilter =
   | "Needs plan"
   | "Drafts"
   | "Cancelled";
-
-const minutesFromTime = (time: string) => {
-  const [hours, minutes] = time.split(":").map(Number);
-  return hours * 60 + minutes;
-};
 
 export const scheduleSlotStartsAt = (slot: SchedulePoint) => {
   const [year, month, day] = slot.date.split("-").map(Number);
@@ -30,14 +27,12 @@ export const isFutureScheduleSlot = (slot: SchedulePoint, now: Date) =>
 export const scheduleSlotsOverlap = (
   first: SchedulePoint,
   second: SchedulePoint,
-  durationMinutes = 45,
 ) => {
   const firstStart = scheduleSlotStartsAt(first).getTime();
   const secondStart = scheduleSlotStartsAt(second).getTime();
-  const duration = durationMinutes * 60_000;
   return (
-    firstStart < secondStart + duration &&
-    secondStart < firstStart + duration
+    firstStart < secondStart + classDurationMinutes(second.classType) * 60_000 &&
+    secondStart < firstStart + classDurationMinutes(first.classType) * 60_000
   );
 };
 
@@ -117,7 +112,7 @@ export const scheduleTimeOptions = (date: string, now: Date) => {
 export const nextAvailableClassSlot = (
   schedule: SchedulePoint[],
   now: Date,
-  durationMinutes = 45,
+  classType?: ClassType,
 ) => {
   const openingMinutes = 8 * 60;
   const latestStartMinutes = 20 * 60;
@@ -135,20 +130,15 @@ export const nextAvailableClassSlot = (
         )
       : openingMinutes;
     const occupied = schedule
-      .filter((slot) => slot.date === date && slot.status !== "CANCELLED")
-      .map((slot) => minutesFromTime(slot.time));
+      .filter((slot) => slot.status !== "CANCELLED");
 
     for (
       let candidate = firstStart;
       candidate <= latestStartMinutes;
       candidate += 15
     ) {
-      const overlaps = occupied.some((start) =>
-        scheduleSlotsOverlap(
-          { date, time: timeFromMinutes(candidate) },
-          { date, time: timeFromMinutes(start) },
-          durationMinutes,
-        ),
+      const overlaps = occupied.some((slot) =>
+        scheduleSlotsOverlap({ date, time: timeFromMinutes(candidate), classType }, slot),
       );
       if (!overlaps) return { date, time: timeFromMinutes(candidate) };
     }

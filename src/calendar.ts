@@ -1,4 +1,4 @@
-import type { ClassType } from "./planning.ts";
+import { classDurationMinutes, type ClassType } from "./planning.ts";
 
 type CalendarClass = {
   id: string;
@@ -23,15 +23,14 @@ const escapeCalendarText = (value: string) =>
     .replace(/;/g, "\\;");
 
 export const classCalendarDates = (
-  scheduledClass: Pick<CalendarClass, "date" | "time">,
-  durationMinutes = 45,
+  scheduledClass: Pick<CalendarClass, "date" | "time" | "classType">,
 ) => {
   const [year, month, day] = scheduledClass.date.split("-").map(Number);
   const [hours, minutes] = scheduledClass.time.split(":").map(Number);
   const start = new Date(year, month - 1, day, hours, minutes, 0, 0);
   return {
     start,
-    end: new Date(start.getTime() + durationMinutes * 60 * 1000),
+    end: new Date(start.getTime() + classDurationMinutes(scheduledClass.classType) * 60 * 1000),
   };
 };
 
@@ -42,7 +41,7 @@ export const classCalendarEvent = (scheduledClass: CalendarClass) => {
   const { start, end } = classCalendarDates(scheduledClass);
   return {
     title: classCalendarTitle(scheduledClass),
-    notes: `${scheduledClass.lesson} / 45-minute class`,
+    notes: `${scheduledClass.lesson} / ${classDurationMinutes(scheduledClass.classType)}-minute class`,
     startDate: start,
     endDate: end,
   };

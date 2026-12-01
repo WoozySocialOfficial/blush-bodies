@@ -474,6 +474,9 @@ test("native and web calendar events keep the exact booking time and 45-minute d
   assert.equal(googleUrl.searchParams.get("dates"), `${stamp(startDate)}/${stamp(endDate)}`);
   assert.equal(classCalendarEvent({ ...scheduledClass, classType: "Reformer" }).title,
     "Blush Bodies Beginner Reformer Class");
+  const reformerEvent = classCalendarEvent({ ...scheduledClass, classType: "Reformer" });
+  assert.equal(reformerEvent.endDate - reformerEvent.startDate, 50 * 60_000);
+  assert.match(reformerEvent.notes, /50-minute class/);
 });
 
 test("countdown cues play once at three, two and one seconds when enabled", () => {
@@ -974,17 +977,30 @@ test("readiness blocks a movement assigned outside its approved phases", () => {
   assert.equal(classReadiness(draft, [source]).ready, true);
 });
 
-test("reviewed Reformer starter drafts are ready and use their own library", () => {
+test("Reformer plans use 50 one-minute cards and mark planned beginner rounds", () => {
   const library = [...additionalMovements, ...reformerMovements, ...reformerReferenceMovements];
   const matBrief = plan().brief;
   const reformerBrief = { ...matBrief, equipment: ["Reformer"], level: "Beginner" };
   const mat = createCataloguePlan(matBrief, library, "mat-only");
   const reformer = createCataloguePlan(reformerBrief, library, "reformer-only");
-  assert.deepEqual(reformer, createCataloguePlan(reformerBrief, reformerMovements, "reformer-only"));
   assert(classReadiness(mat, library).ready);
   assert(mat.movements.every(move => move.sourceMovementId.startsWith("manual-")));
   assert(reformer.movements.every(move => move.sourceMovementId.startsWith("reformer-")));
-  assert.equal(reformer.movements.reduce((total, move) => total + move.duration, 0), 2700);
+  assert.equal(reformer.movements.length, 50);
+  assert(reformer.movements.every(move => move.duration === 60));
+  assert.equal(phaseTotal(reformer, "Main"), 2400);
+  const main = reformer.movements.filter(move => move.phase === "Main");
+  assert.deepEqual(main.map(move => move.round), [...Array(20).fill(1), ...Array(20).fill(2)]);
+  assert.deepEqual(main.slice(0, 20).map(movementSourceId), main.slice(20).map(movementSourceId));
+  assert.equal(new Set(reformer.movements.map(move => move.id)).size, 50);
+  assert.equal(selectionDuration(reformerMovements.find(move => move.sideMode === "paired")), 120);
+  assert.equal(fitPhaseTiming(reformer.movements, "Main", "Reformer"), reformer.movements);
+  for (const level of ["Intermediate", "Advanced"]) {
+    const draft = createCataloguePlan({ ...reformerBrief, level }, library, level);
+    assert(classReadiness(draft, library).ready);
+    assert.equal(draft.movements.length, 50);
+    assert(draft.movements.every(move => move.duration === 60 && move.round === undefined));
+  }
   assert.deepEqual(sequenceWarnings(reformer.movements), []);
   assert(classReadiness(reformer, library).ready);
   assert(!classReadiness(reformer, additionalMovements).ready);
@@ -995,6 +1011,14 @@ test("reviewed Reformer starter drafts are ready and use their own library", () 
   assert(!bookingMatchesPlan({ level: "Beginner" }, reformer));
   assert(!bookingMatchesPlan({ level: "Beginner", classType: "Reformer" }, mat));
   assert(bookingMatchesPlan({ level: "Beginner", classType: "Reformer" }, reformer));
+});
+
+test("mixed Mat and Reformer bookings use the duration of each class", () => {
+  const reformer = { classType: "Reformer", date: "2026-10-02", time: "09:00" };
+  assert(scheduleSlotsOverlap(reformer, { ...reformer, classType: "Mat", time: "09:45" }));
+  assert(!scheduleSlotsOverlap(reformer, { ...reformer, classType: "Mat", time: "09:50" }));
+  assert(!scheduleSlotsOverlap({ ...reformer, classType: "Mat" }, { ...reformer, time: "09:45" }));
+  assert.equal(nextAvailableClassSlot([reformer], new Date(2026, 9, 2, 8, 59)).time, "10:00");
 });
 
 test("reviewed Reformer reference cards track distinct pages and optional box equipment", () => {
@@ -1063,7 +1087,7 @@ test("every Mat manual card is reviewed and restricted variations are selectable
   assert(additionalMovements.some((item) => item.phases.includes("Cool-down")));
 });
 
-test("built-in Mat cards and the Reformer starter cards have matching AI demonstrations", () => {
+test("built-in Mat and Reformer cards have matching AI demonstrations", () => {
   const artworkSource = readFileSync(
     new URL("../src/aiMovementArtwork.ts", import.meta.url),
     "utf8",
@@ -1071,7 +1095,8 @@ test("built-in Mat cards and the Reformer starter cards have matching AI demonst
   const entries = [...artworkSource.matchAll(/"([^"]+)": require\("(\.\.\/assets\/ai-movements\/[^"]+\.jpg)"\)/g)];
   assert.deepEqual(
     entries.map(([, id]) => id).sort(),
-    [...additionalMovements, ...reformerMovements].map((movement) => movement.id).sort(),
+    [...additionalMovements, ...reformerMovements, ...reformerReferenceMovements]
+      .map((movement) => movement.id).sort(),
   );
   for (const [, id, path] of entries) {
     assert(path.endsWith(`/${id}.jpg`), `Wrong file for ${id}`);

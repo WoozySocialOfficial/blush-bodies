@@ -1,5 +1,5 @@
 import {
-  MOVEMENT_DURATION_SECONDS,
+  movementDurationSeconds,
   type ClassLevel,
   type LibraryMovement,
   type Phase,
@@ -662,7 +662,7 @@ export const reformerReferenceMovements: LibraryMovement[] = referenceSeries.fla
     position: exercise.position ?? position,
     level: exercise.level ?? level,
     equipment: box ? "Reformer, Reformer Box" : "Reformer",
-    duration: MOVEMENT_DURATION_SECONDS,
+    duration: movementDurationSeconds("Reformer"),
     phases: [phase],
     cues: [exercise.cue],
     formCheck: reformerReferenceFormChecks[exercise.page],

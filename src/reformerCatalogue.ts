@@ -1,4 +1,4 @@
-import { MOVEMENT_DURATION_SECONDS, type LibraryMovement, type Phase } from "./planning.ts";
+import { movementDurationSeconds, type LibraryMovement, type Phase } from "./planning.ts";
 import { reformerStarterFormChecks } from "./movementFormChecks.ts";
 // cspell:words footbar
 
@@ -84,7 +84,7 @@ export const reformerMovements: LibraryMovement[] = starterExercises.map(({ id, 
   position,
   equipment: "Reformer",
   level: "Beginner",
-  duration: MOVEMENT_DURATION_SECONDS,
+  duration: movementDurationSeconds("Reformer"),
   phases: [phase],
   cues: [cue],
   formCheck: reformerStarterFormChecks[id],
