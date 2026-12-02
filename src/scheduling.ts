@@ -100,7 +100,9 @@ export const timeFromMinutes = (minutes: number) =>
   `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
 
 export const scheduleTimeOptions = (date: string, now: Date) => {
-  const isToday = date === localDateKey(now);
+  const today = localDateKey(now);
+  if (date < today) return [];
+  const isToday = date === today;
   const nextQuarterHour =
     Math.floor((now.getHours() * 60 + now.getMinutes()) / 15) * 15 + 15;
 

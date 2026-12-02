@@ -47,7 +47,6 @@ import {
   filterSchedule,
   isFinishedClass,
   isFutureScheduleSlot,
-  nextAvailableClassSlot,
   removeScheduleSlot,
   rescheduleSlot,
   scheduleSlotsOverlap,
@@ -59,6 +58,7 @@ import {
   type ScheduleFilter,
 } from "./src/scheduling";
 import {
+  classCalendarDates,
   classCalendarEvent,
   classCalendarFileName,
   classCalendarIcs,
@@ -439,6 +439,12 @@ const classDateLabel = (key: string, long = false) => {
     month: long ? "long" : "short",
   });
 };
+const scheduledClassMessage = (slot: ScheduledClass) => {
+  const shortDate = classDateLabel(slot.date);
+  const date = shortDate === "Today" || shortDate === "Tomorrow"
+    ? shortDate.toLowerCase() : classDateLabel(slot.date, true);
+  return `${slot.classType ?? "Mat"} scheduled for ${date} at ${slot.time}`;
+};
 const openGoogleCalendar = async (scheduledClass: ScheduledClass) => {
   await Linking.openURL(googleCalendarUrl(scheduledClass));
 };
@@ -469,7 +475,7 @@ const addClassToCalendar = async (
   const handleError = () =>
     showAlert(
       "Calendar unavailable",
-      "The class could not be opened in a calendar. Please try again.",
+      "Your booking is saved in Blush Bodies. Try adding it to your calendar again.",
     );
   if (Platform.OS === "ios" || Platform.OS === "android") {
     if (openingDeviceCalendar) return;
@@ -488,20 +494,24 @@ const addClassToCalendar = async (
       openingDeviceCalendar = false;
     }
   }
+  const calendarHelp = Platform.OS === "web"
+    ? "For Apple Calendar or Outlook, open the downloaded event to save it."
+    : "Open Google Calendar or share the event with your calendar app.";
   showAlert(
-    "Add to calendar",
-    `${classDateLabel(scheduledClass.date, true)} at ${scheduledClass.time}`,
+    "Add to your calendar",
+    `${scheduledClassMessage(scheduledClass)}. ${calendarHelp}`,
     [
-      { text: "Cancel", style: "cancel" },
       {
-        text: Platform.OS === "web" ? "Download Calendar File" : "Share Calendar File",
-        onPress: () => void shareCalendarEvent(scheduledClass).catch(handleError),
-      },
-      {
-        text: "Google Calendar",
+        text: "Open Google Calendar",
         onPress: () => void openGoogleCalendar(scheduledClass).catch(handleError),
       },
+      {
+        text: Platform.OS === "web" ? "Download Calendar Event" : "Share Calendar Event",
+        onPress: () => void shareCalendarEvent(scheduledClass).catch(handleError),
+      },
+      { text: "Back to booking", style: "cancel" },
     ],
+    CalendarDays,
   );
 };
 const useLiveNow = () => {
@@ -833,23 +843,21 @@ function Outline({ label, onPress }: { label: string; onPress: () => void }) {
     </Pressable>
   );
 }
-function ClassCalendarOffer({ slot, dismiss }: { slot: ScheduledClass; dismiss: () => void }) {
+function ClassCalendarOffer({ slot, dismiss, embedded }: {
+  slot: ScheduledClass;
+  dismiss: () => void;
+  embedded?: boolean;
+}) {
   const { showAlert } = useAppDialog();
   return (
-    <View style={s.calendarOffer} accessibilityLiveRegion="polite">
+    <View style={[s.calendarOffer, embedded && s.calendarOfferEmbedded]} accessibilityLiveRegion="polite">
       <View style={s.row}>
-        <View style={s.flex}>
-          <Text style={s.moveTitle}>Class booked</Text>
-          <Text style={s.sub}>{classDateLabel(slot.date, true)} at {slot.time}</Text>
-        </View>
+        <Text style={[s.moveTitle, s.flex]}>{scheduledClassMessage(slot)}</Text>
         <Pressable onPress={dismiss} accessibilityRole="button" accessibilityLabel="Dismiss calendar suggestion" style={s.calendarOfferDismiss}>
           <X size={20} color={C.muted} />
         </Pressable>
       </View>
-      <Outline label="Add to Calendar" onPress={() => {
-        dismiss();
-        void addClassToCalendar(slot, showAlert);
-      }} />
+      <Outline label="Add to Calendar" onPress={() => void addClassToCalendar(slot, showAlert)} />
     </View>
   );
 }
@@ -2242,9 +2250,10 @@ function AssignPlan({
   back: () => void;
   create: () => void;
   assign: (slotId: string, planId: string) => void;
-  scheduleNext: (slot?: { date: string; time: string }) => void;
+  scheduleNext: (slot: { date: string; time: string }) => void;
 }) {
   const { confirmAction } = useAppDialog();
+  const [showBookings, setShowBookings] = useState(false);
   const now = useLiveNow();
   const target = schedule.find((slot) => slot.id === targetSlotId);
   const reviewedPlans = [plan, ...savedPlans]
@@ -2270,7 +2279,6 @@ function AssignPlan({
       bookingMatchesPlan(slot, plan),
   ).sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`));
   const classType = classTypeForEquipment(plan.brief.equipment);
-  const nextAvailable = nextAvailableClassSlot(schedule, now, classType);
   const confirmAssignment = (slot: ScheduledClass, selectedPlan: ClassPlan) => {
     if (slot.planId === selectedPlan.id) return;
     const assignedPlan = reviewedPlans.find(
@@ -2290,7 +2298,7 @@ function AssignPlan({
   return (
     <ScrollView style={s.flex} contentContainerStyle={s.page}>
       <Header
-        title={target ? "Assign a Plan" : "Use for Another Class"}
+        title={target ? "Assign a Plan" : "Schedule Class"}
         back={back}
       />
       {target ? (
@@ -2356,67 +2364,33 @@ function AssignPlan({
         </>
       ) : (
         <>
-          <Text style={s.sub}>
-            Assign {plan.brief.program} / {plan.brief.week} / {plan.brief.day} to
-            another scheduled class.
-          </Text>
-          <Text style={s.group}>NEXT AVAILABLE SLOT</Text>
-          <View style={[s.assignmentTarget, s.nextSlotCard]}>
-            <CalendarDays size={21} color={C.rose} />
-            <View style={s.flex}>
-              <Text style={s.moveTitle}>
-                {classDateLabel(nextAvailable.date, true)} at {nextAvailable.time}
-              </Text>
-              <Text style={s.sub}>
-                {planLevel(plan)} {classType} / {classDurationMinutes(classType)} min
-              </Text>
-            </View>
-            <Pressable
-              onPress={() => scheduleNext()}
-              style={s.assignCompact}
-              accessibilityRole="button"
-              accessibilityLabel={`Schedule next available class ${classDateLabel(nextAvailable.date, true)} at ${nextAvailable.time}`}
-            >
-              <CalendarDays size={13} color={C.white} />
-              <Text style={s.assignCompactText}>Schedule</Text>
-            </Pressable>
-          </View>
+          <Text style={s.sub}>{plan.brief.program} · {classDurationMinutes(classType)} min</Text>
           <PlanDate brief={plan.brief} change={(slot) => slot && scheduleNext(slot)} booking schedule={schedule} />
-          <Text style={s.group}>UPCOMING CLASS SLOTS</Text>
-          {futureSchedule.map((slot) => {
-            const occupied = slot.planId === plan.id;
-            return (
-              <Pressable
-                key={slot.id}
-                accessibilityRole="button"
-                accessibilityLabel={`Assign plan to ${scheduledClassLabel(slot)} class at ${slot.time}`}
-                disabled={occupied}
-                onPress={() => confirmAssignment(slot, plan)}
-                style={[s.assignCard, occupied && s.assignmentSelected]}
-              >
-                <View style={s.time}>
-                  <Text style={s.timeText}>{slot.time}</Text>
-                  <Text style={s.duration}>{classDurationMinutes(slot.classType)} min</Text>
-                </View>
-                <View style={s.flex}>
-                  <Text style={s.moveTitle}>{scheduledClassLabel(slot)}</Text>
-                  <Text style={s.sub}>{slot.lesson}</Text>
-                  <Text style={s.duration}>{classDateLabel(slot.date, true)}</Text>
-                </View>
-                <Pill
-                  label={occupied ? "ASSIGNED" : slot.planId ? "REPLACE" : "ASSIGN"}
-                  active
-                  green={occupied}
-                />
-                {!occupied ? <ChevronRight size={19} color={C.muted} /> : null}
-              </Pressable>
-            );
-          })}
-          {!futureSchedule.length ? (
-            <View style={s.emptyCard}>
-              <Text style={s.moveTitle}>No other upcoming classes</Text>
-              <Text style={s.sub}>Choose a date and time above to add a booking.</Text>
-            </View>
+          {futureSchedule.length ? (
+            <PlanDisclosure title="Use an existing booking" expanded={showBookings}
+              toggle={() => setShowBookings(!showBookings)}>
+              {futureSchedule.map((slot) => {
+                const occupied = slot.planId === plan.id;
+                return (
+                  <Pressable key={slot.id} accessibilityRole="button"
+                    accessibilityLabel={`Assign plan to ${scheduledClassLabel(slot)} class at ${slot.time}`}
+                    disabled={occupied} onPress={() => confirmAssignment(slot, plan)}
+                    style={[s.assignCard, occupied && s.assignmentSelected]}>
+                    <View style={s.time}>
+                      <Text style={s.timeText}>{slot.time}</Text>
+                      <Text style={s.duration}>{classDurationMinutes(slot.classType)} min</Text>
+                    </View>
+                    <View style={s.flex}>
+                      <Text style={s.moveTitle}>{scheduledClassLabel(slot)}</Text>
+                      <Text style={s.sub}>{slot.lesson}</Text>
+                      <Text style={s.duration}>{classDateLabel(slot.date, true)}</Text>
+                    </View>
+                    <Pill label={occupied ? "ASSIGNED" : slot.planId ? "REPLACE" : "ASSIGN"} active green={occupied} />
+                    {!occupied ? <ChevronRight size={19} color={C.muted} /> : null}
+                  </Pressable>
+                );
+              })}
+            </PlanDisclosure>
           ) : null}
         </>
       )}
@@ -2441,7 +2415,7 @@ function ScheduleManager({
   const { confirmAction, showAlert } = useAppDialog();
   const list = useRef<FlatList<ScheduledClass>>(null);
   const [date, setDate] = useState(dateKeyFromOffset(1));
-  const [time, setTime] = useState("09:00");
+  const [time, setTime] = useState("");
   const [level, setLevel] = useState("Beginner");
   const [classType, setClassType] = useState<ClassType>("Mat");
   const [lesson, setLesson] = useState(PROGRAM_DAY_OPTIONS[0]);
@@ -2463,16 +2437,7 @@ function ScheduleManager({
       ),
     [classType, date, editingId, now, schedule],
   );
-  const markedDates = useMemo(
-    () => ({
-      [date]: {
-        selected: true,
-        selectedColor: C.rose,
-        selectedTextColor: C.white,
-      },
-    }),
-    [date],
-  );
+  const startTime = timeOptions.includes(time) ? time : "";
   const visibleSchedule = useMemo(
     () => filterSchedule(schedule, filter, now),
     [filter, now, schedule],
@@ -2481,7 +2446,7 @@ function ScheduleManager({
     setShowForm(false);
     setEditingId(null);
     setDate(dateKeyFromOffset(1));
-    setTime("09:00");
+    setTime("");
     setLevel("Beginner");
     setClassType("Mat");
     setLesson(PROGRAM_DAY_OPTIONS[0]);
@@ -2499,29 +2464,13 @@ function ScheduleManager({
     setError("");
   };
   useEffect(() => {
-    if (timeOptions.includes(time)) return;
-    setTime(timeOptions[0] ?? "");
-  }, [time, timeOptions]);
-  useEffect(() => {
     const initialClass = schedule.find((slot) => slot.id === initialEditId);
     if (initialClass) edit(initialClass);
   }, [initialEditId]);
   const submit = () => {
-    const clean = time.trim();
-    if (!clean) {
-      setError("Choose a future date with an available start time.");
-      return;
-    }
-    const match = /^([01]\d|2[0-3]):([0-5]\d)$/.test(clean);
-    if (!match) {
-      setError("Use a 24-hour time such as 09:30.");
-      return;
-    }
-    const startsAt = dateFromKey(date);
-    const [hours, minutes] = clean.split(":").map(Number);
-    startsAt.setHours(hours, minutes, 0, 0);
-    if (startsAt.getTime() <= Date.now()) {
-      setError("Choose a future class date and time.");
+    const clean = startTime;
+    if (!clean || !isFutureScheduleSlot({ date, time: clean }, new Date())) {
+      setError("Choose an available date and time.");
       return;
     }
     if (
@@ -2597,44 +2546,17 @@ function ScheduleManager({
             <Text style={s.link}>{editingId ? "Cancel reschedule" : "Cancel"}</Text>
           </Pressable>
         </View>
-        <Text style={s.label}>CLASS DATE</Text>
-        <Calendar
-          current={date}
-          minDate={localDateKey()}
-          maxDate={dateKeyFromOffset(120)}
-          firstDay={1}
-          enableSwipeMonths
-          markedDates={markedDates}
-          onDayPress={(selected: DateData) => {
-            setDate(selected.dateString);
+        <ClassTypePicker value={classType} onChange={setClassType} />
+        <ClassDateTime date={date} time={startTime} options={timeOptions} now={now} classType={classType}
+          onDateChange={(value) => {
+            setDate(value);
             setError("");
           }}
-          style={s.bookingCalendar}
-          theme={{
-            calendarBackground: C.card,
-            monthTextColor: C.ink,
-            textMonthFontWeight: "800",
-            textSectionTitleColor: C.muted,
-            dayTextColor: C.ink,
-            todayTextColor: C.rose,
-            arrowColor: C.rose,
-            textDisabledColor: C.line,
-          }}
-        />
-        <ChoiceSelect
-          label="START TIME"
-          value={time || "No future times today"}
-          options={timeOptions}
-          onChange={(value) => {
+          onTimeChange={(value) => {
             setTime(value);
             setError("");
           }}
         />
-        <Text style={s.sub}>
-          {classDateLabel(date, true)} at {time || "--:--"} / Device time{" "}
-          {timeFromMinutes(now.getHours() * 60 + now.getMinutes())}
-        </Text>
-        <ClassTypePicker value={classType} onChange={setClassType} />
         <Text style={s.label}>LEVEL</Text>
         <View style={s.options}>
           {["Beginner", "Intermediate", "Advanced"].map((option) => (
@@ -2661,6 +2583,7 @@ function ScheduleManager({
         {error ? <Text style={s.formError}>{error}</Text> : null}
         <Main
           label={editingId ? "Save New Time" : "Add to Schedule"}
+          disabled={!startTime}
           onPress={submit}
         />
       </View> : null}
@@ -2776,12 +2699,14 @@ function ChoiceSelect({
   label,
   value,
   options,
+  sections,
   onChange,
   compact = false,
 }: {
   label: string;
   value: string;
   options: string[];
+  sections?: { label?: string; options: string[] }[];
   onChange: (value: string) => void;
   compact?: boolean;
 }) {
@@ -2819,25 +2744,26 @@ function ChoiceSelect({
             </View>
             <ScrollView style={s.choiceList} showsVerticalScrollIndicator
               accessibilityLabel={`${label} options`}>
-              {options.map((option) => {
-                const selected = option === value;
-                return (
-                  <Pressable
-                    key={option}
-                    onPress={() => {
-                      onChange(option);
-                      setOpen(false);
-                    }}
-                    style={[s.choiceRow, selected && s.choiceRowSelected]}
-                    accessibilityRole="radio"
-                    aria-checked={selected}
-                    accessibilityLabel={option}
-                  >
-                    <Text style={s.settingText}>{option}</Text>
-                    {selected ? <Check size={19} color={C.rose} /> : null}
-                  </Pressable>
-                );
-              })}
+              {(sections ?? [{ options }]).map((section) => (
+                <Fragment key={section.label ?? label}>
+                  {section.label ? <Text style={s.timeSectionLabel}>{section.label}</Text> : null}
+                  {section.options.map((option) => {
+                    const selected = option === value;
+                    return (
+                      <Pressable key={option}
+                        onPress={() => {
+                          onChange(option);
+                          setOpen(false);
+                        }}
+                        style={[s.choiceRow, selected && s.choiceRowSelected]}
+                        accessibilityRole="radio" aria-checked={selected} accessibilityLabel={option}>
+                        <Text style={s.settingText}>{option}</Text>
+                        {selected ? <Check size={19} color={C.rose} /> : null}
+                      </Pressable>
+                    );
+                  })}
+                </Fragment>
+              ))}
             </ScrollView>
           </Pressable>
         </Pressable>
@@ -2875,6 +2801,93 @@ function PlanDisclosure({
       </Pressable>
       {expanded ? <View style={s.planDisclosureBody}>{children}</View> : null}
     </View>
+  );
+}
+function ClassDateTime({
+  date, time, options, now, classType, onDateChange, onTimeChange,
+}: {
+  date: string;
+  time: string;
+  options: string[];
+  now: Date;
+  classType: ClassType;
+  onDateChange: (date: string) => void;
+  onTimeChange: (time: string) => void;
+}) {
+  const [showCalendar, setShowCalendar] = useState(false);
+  const today = dateKeyFromOffset(0, now);
+  const tomorrow = dateKeyFromOffset(1, now);
+  const customDate = date !== today && date !== tomorrow;
+  const chooseDate = (next: string) => {
+    onDateChange(next);
+    setShowCalendar(false);
+  };
+  const morning = options.filter((option) => option >= "06:00" && option < "12:00");
+  const afternoon = options.filter((option) => option >= "12:00" && option < "17:00");
+  const evening = options.filter((option) => option >= "17:00" && option < "23:00");
+  const overnight = options.filter((option) => option < "06:00" || option >= "23:00");
+  const sections = [
+    { label: "Morning", options: morning },
+    { label: "Afternoon", options: afternoon },
+    { label: "Evening", options: evening },
+    { label: "Overnight", options: overnight },
+  ].filter((section) => section.options.length > 0);
+  const { start, end } = time ? classCalendarDates({ date, time, classType }) : {};
+  const endTime = end && timeFromMinutes(end.getHours() * 60 + end.getMinutes());
+  return (
+    <>
+      <View style={s.selectGroup}>
+        <Text style={s.label}>CLASS DATE</Text>
+        <View style={s.sequenceModes}>
+          {[{ label: "Today", key: today }, { label: "Tomorrow", key: tomorrow }].map((day) => (
+            <Pressable key={day.key} onPress={() => chooseDate(day.key)} accessibilityRole="radio"
+              aria-checked={date === day.key}
+              style={[s.sequenceMode, date === day.key && s.sequenceModeOn]}>
+              <Text style={[s.planOptionText, date === day.key && s.roseText]}>{day.label}</Text>
+            </Pressable>
+          ))}
+          <Pressable onPress={() => setShowCalendar(!showCalendar)} accessibilityRole="button"
+            aria-expanded={showCalendar} style={[s.sequenceMode, customDate && s.sequenceModeOn]}>
+            <Text style={[s.planOptionText, customDate && s.roseText]}>Pick a date</Text>
+          </Pressable>
+        </View>
+        {showCalendar ? (
+          <Calendar
+            testID="booking-date-calendar"
+            current={date}
+            minDate={today}
+            maxDate={dateKeyFromOffset(120, now)}
+            firstDay={1}
+            enableSwipeMonths
+            markedDates={{ [date]: { selected: true, selectedColor: C.rose, selectedTextColor: C.white } }}
+            onDayPress={(selected: DateData) => chooseDate(selected.dateString)}
+            style={s.bookingCalendar}
+            theme={{
+              calendarBackground: C.card,
+              monthTextColor: C.ink,
+              textMonthFontWeight: "800",
+              textSectionTitleColor: C.muted,
+              dayTextColor: C.ink,
+              todayTextColor: C.rose,
+              arrowColor: C.rose,
+              textDisabledColor: C.line,
+            }}
+          />
+        ) : null}
+        <Text style={s.sub}>{classDateLabel(date, true)}</Text>
+      </View>
+      {options.length ? (
+        <ChoiceSelect label="START TIME" value={time || "Choose a time"} options={options}
+          sections={sections} onChange={onTimeChange} />
+      ) : (
+        <Text style={s.sub}>No available times. Pick another date.</Text>
+      )}
+      {start && end && endTime ? (
+        <Text style={s.sub}>
+          {time}–{endTime}{start.getDate() !== end.getDate() ? " next day" : ""} · {classDurationMinutes(classType)} min
+        </Text>
+      ) : null}
+    </>
   );
 }
 function ClassTypePicker({
@@ -3078,20 +3091,24 @@ function PlanDate({
   change,
   booking = false,
   schedule,
+  canUseBooking,
 }: {
   brief: PlanBrief;
   change: (slot?: { date: string; time: string }) => void;
   booking?: boolean;
-  schedule?: ScheduledClass[];
+  schedule: ScheduledClass[];
+  canUseBooking?: (slot: ScheduledClass) => boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const [date, setDate] = useState(brief.scheduledDate ?? dateKeyFromOffset(1));
-  const [time, setTime] = useState(brief.scheduledTime ?? "09:00");
+  const [date, setDate] = useState(!booking && brief.scheduledDate ? brief.scheduledDate : dateKeyFromOffset(1));
+  const [time, setTime] = useState(!booking && brief.scheduledTime ? brief.scheduledTime : "");
   const now = useLiveNow();
   const classType = classTypeForEquipment(brief.equipment);
   const options = scheduleTimeOptions(date, now).filter((time) =>
-    !schedule?.some((slot) => slot.status !== "CANCELLED" && scheduleSlotsOverlap({ date, time, classType }, slot)));
-  const startTime = options.includes(time) ? time : options[0] ?? "";
+    !schedule.some((slot) => slot.status !== "CANCELLED" &&
+      scheduleSlotsOverlap({ date, time, classType }, slot) &&
+      !(slot.date === date && slot.time === time && canUseBooking?.(slot))));
+  const startTime = options.includes(time) ? time : "";
   const dateLabel = !booking && brief.scheduledDate && brief.scheduledTime
     ? `${classDateLabel(brief.scheduledDate, true)} at ${brief.scheduledTime}` : undefined;
   const done = (slot?: { date: string; time: string }) => {
@@ -3099,48 +3116,31 @@ function PlanDate({
     setExpanded(false);
   };
 
+  const fields = (
+    <>
+      <ClassDateTime date={date} time={startTime} options={options} now={now} classType={classType}
+        onDateChange={setDate} onTimeChange={setTime} />
+      <Main label={booking ? "Book Class" : "Use Date & Time"} onPress={() => done({ date, time: startTime })} disabled={!startTime} />
+      {dateLabel ? <Outline label="Schedule Later" onPress={() => done()} /> : null}
+    </>
+  );
+  if (booking) return <View style={s.selectGroup}>{fields}</View>;
+
   return (
     <PlanDisclosure
-      title={booking ? "Choose date and time" : "Class date and time"}
-      detail={booking ? undefined : dateLabel ?? "Optional"}
+      title="Class date and time"
+      detail={dateLabel ?? "Schedule later"}
       expanded={expanded}
       toggle={() => {
         if (!expanded) {
           setDate(brief.scheduledDate && brief.scheduledDate >= localDateKey()
             ? brief.scheduledDate : dateKeyFromOffset(1));
-          setTime(brief.scheduledTime ?? "09:00");
+          setTime(brief.scheduledTime ?? "");
         }
         setExpanded(!expanded);
       }}
     >
-      <Calendar
-        current={date}
-        minDate={localDateKey()}
-        maxDate={dateKeyFromOffset(120)}
-        firstDay={1}
-        enableSwipeMonths
-        markedDates={{ [date]: { selected: true, selectedColor: C.rose, selectedTextColor: C.white } }}
-        onDayPress={(selected: DateData) => setDate(selected.dateString)}
-        style={s.bookingCalendar}
-        theme={{
-          calendarBackground: C.card,
-          monthTextColor: C.ink,
-          textMonthFontWeight: "800",
-          textSectionTitleColor: C.muted,
-          dayTextColor: C.ink,
-          todayTextColor: C.rose,
-          arrowColor: C.rose,
-          textDisabledColor: C.line,
-        }}
-      />
-      <ChoiceSelect
-        label="START TIME"
-        value={startTime || "No available times"}
-        options={options}
-        onChange={setTime}
-      />
-      <Main label={booking ? "Schedule Class" : "Use Date & Time"} onPress={() => done({ date, time: startTime })} disabled={!startTime} />
-      {dateLabel ? <Outline label="Schedule Later" onPress={() => done()} /> : null}
+      {fields}
     </PlanDisclosure>
   );
 }
@@ -3148,6 +3148,8 @@ function Generated({
   plan,
   library,
   schedule,
+  bookedClass,
+  dismissBooking,
   back,
   edit,
   rebuild,
@@ -3158,6 +3160,8 @@ function Generated({
   plan: ClassPlan;
   library: LibraryMovement[];
   schedule: ScheduledClass[];
+  bookedClass?: ScheduledClass;
+  dismissBooking: () => void;
   back: () => void;
   edit: (phase?: Phase) => void;
   rebuild: () => void;
@@ -3179,7 +3183,6 @@ function Generated({
         scheduleSlotStartsAt(slot).getTime() + durationMs > now.getTime(),
     )
     .sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`))[0];
-  const nextAvailable = nextAvailableClassSlot(schedule, now, classTypeForEquipment(plan.brief.equipment));
   const scheduleLabel = nextClass ? "Schedule Another" : "Schedule Class";
   const versionBooking = plan.sourcePlanId && schedule.find((slot) =>
     slot.planId === plan.sourcePlanId && slot.status !== "CANCELLED" && slot.status !== "IN PROGRESS" &&
@@ -3201,11 +3204,11 @@ function Generated({
         <Text style={s.planSub}>
           {plan.brief.program} · {plan.brief.week} · {plan.brief.day}
         </Text>
-        {saved && (nextClass || valid) ? (
+        {bookedClass ? (
+          <ClassCalendarOffer slot={bookedClass} dismiss={dismissBooking} embedded />
+        ) : saved && (nextClass || valid) ? (
           <Text style={s.sub}>
-            {nextClass
-              ? `Scheduled: ${classDateLabel(nextClass.date, true)} at ${nextClass.time}`
-              : `Next available: ${classDateLabel(nextAvailable.date, true)} at ${nextAvailable.time}`}
+            {nextClass ? scheduledClassMessage(nextClass) : "Plan saved. Ready to schedule."}
           </Text>
         ) : !saved && plan.brief.scheduledDate && plan.brief.scheduledTime ? (
           <Text style={s.sub}>
@@ -3373,6 +3376,8 @@ const SequenceDragHandle = Platform.OS === "web" ? WebSequenceDragHandle : Nativ
 
 function Classes({
   plan,
+  schedule,
+  canUseBooking,
   change,
   open,
   back,
@@ -3389,6 +3394,8 @@ function Classes({
   setFilter,
 }: {
   plan: ClassPlan;
+  schedule: ScheduledClass[];
+  canUseBooking: (slot: ScheduledClass) => boolean;
   change: (movements: PlanMovement[], mode?: SequenceMode) => void;
   open: (phase: Phase) => void;
   back: () => void;
@@ -3602,7 +3609,9 @@ function Classes({
         {repeatedMain !== plan.movements ? (
           <Outline label="Repeat Main as Round 2" onPress={() => applyChange(repeatedMain)} />
         ) : null}
-        {plan.status === "draft" ? <PlanDate brief={plan.brief} change={setClassDate} /> : null}
+        {plan.status === "draft" ? (
+          <PlanDate brief={plan.brief} schedule={schedule} canUseBooking={canUseBooking} change={setClassDate} />
+        ) : null}
         {!visible.length ? <Text style={s.empty}>No movements in {filter === "All" ? "this class" : phase.toLowerCase()} yet.</Text> : null}
         {visible.some(({ index }) => canMoveEarlier(index) || canMoveLater(index)) ? (
           <Text style={s.sub}>Drag the handles to reorder movements.</Text>
@@ -3895,10 +3904,9 @@ function Plans({
     upcomingSchedule.find((slot) => slot.planId === planId);
   const scheduleLabelForPlan = (savedPlan: ClassPlan) => {
     const nextClass = nextClassForPlan(savedPlan.id);
-    const nextAvailable = nextAvailableClassSlot(schedule, now, classTypeForEquipment(savedPlan.brief.equipment));
     return nextClass
       ? `Next class: ${classDateLabel(nextClass.date, true)} at ${nextClass.time}`
-      : `Next available: ${classDateLabel(nextAvailable.date, true)} at ${nextAvailable.time}`;
+      : "Ready to schedule";
   };
   return (
     <ScrollView contentContainerStyle={s.page}>
@@ -5862,6 +5870,7 @@ function ManagePlan({
   open,
   duplicate,
   assign,
+  practise,
   rename,
   remove,
 }: {
@@ -5871,6 +5880,7 @@ function ManagePlan({
   open: () => void;
   duplicate: () => void;
   assign?: () => void;
+  practise?: () => void;
   rename: (name: string) => void;
   remove: () => void;
 }) {
@@ -5888,7 +5898,6 @@ function ManagePlan({
         isFutureScheduleSlot(slot, now),
     )
     .sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`))[0];
-  const nextAvailable = nextAvailableClassSlot(schedule, now, classTypeForEquipment(plan.brief.equipment));
   const saveName = () => {
     if (!name.trim()) {
       setError("Enter a plan name.");
@@ -5933,6 +5942,7 @@ function ManagePlan({
           {plan.movements.length} movements / {plan.brief.equipment.join(", ")}
         </Text>
       </View>
+      {practise && !editing ? <Main label="Practise Class" Icon={Play} onPress={practise} /> : null}
       {editing ? (
         <View style={s.profileEditor}>
           <Text style={s.label}>PLAN NAME</Text>
@@ -5997,7 +6007,7 @@ function ManagePlan({
               <Text style={s.sub}>
                 {nextClass
                   ? `Next: ${classDateLabel(nextClass.date, true)} at ${nextClass.time}`
-                  : `Next available: ${classDateLabel(nextAvailable.date, true)} at ${nextAvailable.time}`}
+                  : "Choose a date and time"}
               </Text>
             </View>
             <ChevronRight size={19} color={C.muted} />
@@ -6067,7 +6077,7 @@ function TeachingSession({
   checkpoint: (session: ActiveTeachingSession) => void;
   finish: (result: SessionResult) => void;
 }) {
-  const { confirmAction } = useAppDialog();
+  const { confirmAction, showAlert } = useAppDialog();
   const { height: viewportHeight, width: viewportWidth } = useWindowDimensions();
   const safeArea = useSafeAreaInsets();
   const veryCompactTeachingView = viewportHeight < 700 || viewportWidth < 350;
@@ -6172,7 +6182,7 @@ function TeachingSession({
     const result: SessionResult = {
       startedAt,
       endedAt: Date.now(),
-      completed: completed ? movements.length : index,
+      completed: completed ? movements.length : indexRef.current,
       total: movements.length,
       plannedSeconds: planTotal(plan),
       actualSeconds: Math.max(1, Math.floor((Date.now() - startedAt) / 1000)),
@@ -6193,17 +6203,31 @@ function TeachingSession({
     setTimeout(() => finish(result), 800);
   };
   const confirmEnd = () => {
-    const completed = index === movements.length - 1;
+    if (endingRef.current) return;
+    const lastMovement = indexRef.current === movements.length - 1;
+    if (lastMovement && moveTimeRef.current > 0) {
+      showAlert(
+        "Finish class?",
+        "The last movement still has time left. Choose how to record this class.",
+        [
+          { text: "Complete Class", onPress: () => end(true) },
+          { text: "End Early", style: "destructive", onPress: () => end(false) },
+          { text: "Keep teaching", style: "cancel" },
+        ],
+        Check,
+      );
+      return;
+    }
     confirmAction({
-      title: completed ? "Complete class?" : "End class early?",
-      message: completed
+      title: lastMovement ? "Complete class?" : "End class early?",
+      message: lastMovement
         ? "This will create the session summary."
         : "The unfinished movements will be recorded in the summary.",
-      confirmText: completed ? "Complete Class" : "End Class",
+      confirmText: lastMovement ? "Complete Class" : "End Early",
       cancelText: "Keep teaching",
-      onConfirm: () => end(completed),
-      Icon: completed ? Check : TriangleAlert,
-      destructive: !completed,
+      onConfirm: () => end(lastMovement),
+      Icon: lastMovement ? Check : TriangleAlert,
+      destructive: !lastMovement,
     });
   };
   useEffect(() => {
@@ -6631,9 +6655,9 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
   useEffect(() => {
     void AsyncStorage.removeItem(LEGACY_STORAGE_KEY).catch(() => undefined);
   }, []);
-  const saveScheduledClass = (slot: ScheduledClass) => {
+  const saveScheduledClass = (slot: ScheduledClass, confirmExistingBooking = false) => {
     setSchedule((current) => upsertScheduleSlot(current, slot));
-    if (!schedule.some((current) => current.id === slot.id) &&
+    if ((confirmExistingBooking || !schedule.some((current) => current.id === slot.id)) &&
         slot.status !== "CANCELLED" && !isFinishedClass(slot) &&
         isFutureScheduleSlot(slot, new Date())) setCalendarOfferId(slot.id);
   };
@@ -6952,11 +6976,14 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
         lesson: `${saved.brief.week} / ${saved.brief.day}`,
         status: "READY",
         planId: saved.id,
-      });
+      }, true);
       setAssignmentSlotId(undefined);
     }
     setScreen("generated");
   };
+  const canUseBooking = (slot: ScheduledClass) =>
+    !isFinishedClass(slot) && slot.status !== "IN PROGRESS" && bookingMatchesPlan(slot, plan) &&
+    (slot.id === assignmentSlotId || !slot.planId || slot.planId === plan.id);
   const savePlan = () => {
     if (plan.brief.scheduledDate && plan.brief.scheduledTime) {
       const proposed = {
@@ -6971,10 +6998,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
       const conflict = schedule.find((slot) => {
         if (slot.status === "CANCELLED" || !scheduleSlotsOverlap(proposed, slot)) return false;
         const sameTime = slot.date === proposed.date && slot.time === proposed.time;
-        const canAssign = sameTime && !isFinishedClass(slot) && slot.status !== "IN PROGRESS" &&
-          bookingMatchesPlan(slot, plan) &&
-          (slot.id === assignmentSlotId || !slot.planId || slot.planId === plan.id);
-        return !canAssign;
+        return !(sameTime && canUseBooking(slot));
       });
       if (conflict) {
         showAlert(
@@ -7134,11 +7158,10 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     setAssignmentSlotId(undefined);
     select("home");
   };
-  const schedulePlanAt = (proposed?: { date: string; time: string }) => {
+  const schedulePlanAt = ({ date, time }: { date: string; time: string }) => {
     if (plan.status !== "saved" || !classReadiness(plan, libraryMovements).ready)
       return;
     const classType = classTypeForEquipment(plan.brief.equipment);
-    const { date, time } = proposed ?? nextAvailableClassSlot(schedule, new Date(), classType);
     if (!isFutureScheduleSlot({ date, time }, new Date()) ||
         schedule.some((slot) => slot.status !== "CANCELLED" && scheduleSlotsOverlap({ date, time, classType }, slot))) {
       showAlert("Class time unavailable", `Choose a future time that leaves ${classDurationMinutes(classType)} minutes for this class.`);
@@ -8637,9 +8660,11 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
         checkpoint={setActiveTeachingSession}
         finish={(result) => {
           setActiveTeachingSession(undefined);
-          if (result.scheduledClassId) {
+          const bookingId = result.scheduledClassId;
+          if (bookingId) {
+            const status = result.completed === result.total ? "COMPLETED" : "ENDED EARLY";
             setSchedule((current) =>
-              setScheduleStatus(current, result.scheduledClassId!, "COMPLETED"),
+              setScheduleStatus(current, bookingId, status),
             );
           }
           setSessionResult(result);
@@ -8771,7 +8796,8 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
         />
       </View>
     );
-  if (screen === "managePlan")
+  if (screen === "managePlan") {
+    const ready = plan.status === "saved" && classReadiness(plan, libraryMovements).ready;
     return (
       <View style={s.app}>
         <StatusBar style="dark" />
@@ -8783,16 +8809,18 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
           back={() => setScreen("classes")}
           open={() => setScreen("generated")}
           duplicate={() => duplicatePlan(plan)}
-          assign={classReadiness(plan, libraryMovements).ready ? () => {
+          assign={ready ? () => {
             setAssignmentSlotId(undefined);
             setSchedulePlanReturn("managePlan");
             setScreen("assign");
           } : undefined}
+          practise={ready ? () => beginTeachingSession(plan, { practice: true }) : undefined}
           rename={renamePlan}
           remove={deletePlan}
         />
       </View>
     );
+  }
   if (screen === "dataSettings")
     return (
       <View style={s.app}>
@@ -8833,7 +8861,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
       <StatusBar style="dark" />
       <TopSafeArea />
       {workspaceSyncNotice}
-      {screen === "home" || screen === "generated" ? calendarOffer : null}
+      {screen === "home" ? calendarOffer : null}
       <View style={s.flex}>
         {screen === "home" ? (
           <InstructorHome
@@ -8905,6 +8933,8 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
             plan={plan}
             library={libraryMovements}
             schedule={schedule}
+            bookedClass={calendarOfferSlot?.planId === plan.id ? calendarOfferSlot : undefined}
+            dismissBooking={() => setCalendarOfferId(undefined)}
             back={() => select("classes")}
             edit={(phase) => {
               setEditorPhase(phase ?? "Warm-up");
@@ -8981,6 +9011,8 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
           <Classes
             key={plan.id}
             plan={plan}
+            schedule={schedule}
+            canUseBooking={canUseBooking}
             change={changeSequence}
             library={libraryMovements}
             add={addMovementToPlan}
@@ -9158,6 +9190,7 @@ const s = StyleSheet.create({
   syncVersionSelect: { flexDirection: "row", alignItems: "center", minHeight: 44, gap: 8 },
   syncVersionDetails: { paddingVertical: 6 },
   calendarOffer: { backgroundColor: C.card, marginHorizontal: 24, marginVertical: 8, padding: 12, gap: 8, borderRadius: 14, borderWidth: 1, borderColor: C.line },
+  calendarOfferEmbedded: { marginHorizontal: 0, marginVertical: 0 },
   calendarOfferDismiss: { minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" },
   welcome: {
     flexGrow: 1,
@@ -9536,6 +9569,7 @@ const s = StyleSheet.create({
     justifyContent: "space-between",
   },
   choiceRowSelected: { backgroundColor: C.paleSage },
+  timeSectionLabel: { paddingHorizontal: 12, paddingTop: 12, paddingBottom: 6, fontSize: 12, fontWeight: "800", color: C.muted },
   options: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   option: {
     minHeight: 28,

@@ -256,6 +256,7 @@ test("today's class times begin at the next quarter hour", () => {
   const today = scheduleTimeOptions("2026-10-02", now);
   assert.equal(today[0], "16:45");
   assert(!today.includes("08:00"));
+  assert.deepEqual(scheduleTimeOptions("2026-10-01", now), []);
   assert.equal(scheduleTimeOptions("2026-10-03", now)[0], "00:00");
 });
 
