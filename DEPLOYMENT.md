@@ -52,7 +52,7 @@ EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY=your-publishable-key
 In **Supabase > Authentication > URL Configuration**:
 
 1. Set the Site URL to the stable Railway HTTPS domain.
-2. Add the Railway domain with `/**` to the redirect allow list.
+2. Add the exact Railway app URL with its trailing `/` to the redirect allow list.
 3. Add `blushbodies://auth` for confirmation and password-reset links opened
    from the installed mobile app.
 
@@ -71,7 +71,15 @@ Open `http://localhost:4173`.
 ## Shared Data
 
 Accounts and shared workspace state use Supabase when the two public variables
-are configured. Mobile credentials are persisted with Expo SecureStore. Run the
-database migration in `supabase/migrations` before testing a new Supabase
-project, then confirm that two separate accounts in the same workspace can see
-the same schedule and plans.
+are configured. The mobile app stores Supabase sessions in Expo SecureStore and
+migrates existing mobile sessions when users next open the app. Signing out
+clears a confirmed synced workspace cache and keeps edits that still need to sync.
+While the app is open, it checks for newer workspace changes and retries pending
+saves automatically. Reopening the app or reconnecting also checks for changes.
+Overlapping edits to the same item remain available for review.
+
+Apply the SQL files in `supabase/migrations` in timestamp order. The workspace
+hardening migration validates saves and removes personal account fields from
+shared workspace snapshots. Verify that instructors in the same workspace can
+read and update it and that an account outside the workspace has access only to
+its own workspace.

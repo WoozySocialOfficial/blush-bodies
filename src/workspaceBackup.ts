@@ -1,3 +1,6 @@
+import { PHASES } from "./planning.ts";
+import { isRecoverableTeachingSession } from "./teaching.ts";
+
 export const WORKSPACE_BACKUP_FORMAT = "blush-bodies-workspace-backup";
 export const WORKSPACE_BACKUP_VERSION = 1;
 
@@ -41,6 +44,21 @@ const isString = (value: unknown): value is string =>
 const isFiniteNumber = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value);
 
+const isStringList = (value: unknown) => Array.isArray(value) && value.every(isString);
+const optionalStrings = (record: Record<string, unknown>, keys: string[]) =>
+  keys.every((key) => record[key] === undefined || isString(record[key]));
+const isDate = (value: unknown) => isString(value) && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+  new Date(`${value}T00:00:00Z`).toJSON()?.slice(0, 10) === value;
+const isTime = (value: unknown) => isString(value) && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);
+const isStatus = (value: unknown) => isString(value) &&
+  ["READY", "NEEDS PLAN", "DRAFT", "IN PROGRESS", "COMPLETED", "ENDED EARLY", "CANCELLED"].includes(value);
+const isPhase = (value: unknown) => PHASES.some((phase) => phase === value);
+
+const isPlanMovement = (value: unknown) =>
+  isRecord(value) && isString(value.id) && isString(value.title) && isString(value.position) &&
+  isPhase(value.phase) && isFiniteNumber(value.duration) && value.duration > 0 &&
+  optionalStrings(value, ["cue", "sourceMovementId", "imageUri", "pairId", "side"]);
+
 const isPlan = (value: unknown) =>
   isRecord(value) &&
   isString(value.id) &&
@@ -48,21 +66,32 @@ const isPlan = (value: unknown) =>
   isString(value.brief.program) &&
   isString(value.brief.week) &&
   isString(value.brief.day) &&
-  Array.isArray(value.movements);
+  isString(value.brief.energy) && isStringList(value.brief.equipment) &&
+  (value.brief.scheduledDate === undefined || isDate(value.brief.scheduledDate)) &&
+  (value.brief.scheduledTime === undefined || isTime(value.brief.scheduledTime)) &&
+  (value.status === "saved" || value.status === "draft") &&
+  (value.sequenceMode === undefined || value.sequenceMode === "auto" || value.sequenceMode === "manual") &&
+  isFiniteNumber(value.version) && value.version >= 1 &&
+  Array.isArray(value.movements) && value.movements.every(isPlanMovement);
 
 const isScheduleSlot = (value: unknown) =>
   isRecord(value) &&
   isString(value.id) &&
-  isString(value.date) &&
-  isString(value.time) &&
-  isString(value.status);
+  isDate(value.date) && isTime(value.time) && isStatus(value.status) &&
+  isString(value.level) && isString(value.lesson) &&
+  (value.classType === undefined || value.classType === "Mat" || value.classType === "Reformer") &&
+  (value.planId === undefined || isString(value.planId));
 
 const isSession = (value: unknown) =>
   isRecord(value) &&
   isFiniteNumber(value.startedAt) &&
-  isFiniteNumber(value.endedAt) &&
+  isFiniteNumber(value.endedAt) && value.endedAt >= value.startedAt &&
   isFiniteNumber(value.completed) &&
-  isFiniteNumber(value.total);
+  isFiniteNumber(value.total) && Number.isInteger(value.total) && value.total > 0 &&
+  Number.isInteger(value.completed) && value.completed >= 0 && value.completed <= value.total &&
+  isFiniteNumber(value.plannedSeconds) && value.plannedSeconds > 0 &&
+  isFiniteNumber(value.actualSeconds) && value.actualSeconds >= 0 &&
+  optionalStrings(value, ["notes", "planId", "program", "scheduledClassId"]);
 
 const isBase64 = (value: string) =>
   value.length > 0 &&
@@ -77,13 +106,26 @@ const isBackupImage = (value: unknown) =>
   isString(value.base64) &&
   isBase64(value.base64);
 
+const isReference = (value: unknown) => isRecord(value) &&
+  isString(value.document) && isFiniteNumber(value.page) && optionalStrings(value, ["reviewNote"]);
+const isManual = (value: unknown) => isRecord(value) &&
+  isString(value.document) && isStringList(value.units) && isStringList(value.notes) &&
+  Array.isArray(value.pages) && value.pages.every(isFiniteNumber) &&
+  optionalStrings(value, ["levelNote", "setup", "movement", "watchPoints", "progressions", "regressions",
+    "variations", "additionalWatchPoints", "muscles", "purpose"]);
+
 const isLibraryMovement = (value: unknown) =>
   isRecord(value) &&
   isString(value.id) &&
   isString(value.name) &&
   isString(value.position) &&
-  isFiniteNumber(value.duration) &&
-  Array.isArray(value.cues) &&
+  isString(value.equipment) && isString(value.level) &&
+  isFiniteNumber(value.duration) && value.duration > 0 &&
+  isStringList(value.cues) &&
+  (value.phases === undefined || (Array.isArray(value.phases) && value.phases.every(isPhase))) &&
+  optionalStrings(value, ["imageUri", "formCheck", "mainLevel", "reviewedBy"]) &&
+  (value.reference === undefined || isReference(value.reference)) &&
+  (value.manual === undefined || isManual(value.manual)) &&
   (value.backupImage === undefined || isBackupImage(value.backupImage));
 
 const isRecentlyDeletedItem = (value: unknown) => {
@@ -92,7 +134,8 @@ const isRecentlyDeletedItem = (value: unknown) => {
   if (!isFiniteNumber(value.deletedAt)) return false;
   if (value.kind === "movement") return isLibraryMovement(value.movement);
   if (value.kind === "draft" || value.kind === "plan")
-    return isPlan(value.plan) && Array.isArray(value.assignments);
+    return isPlan(value.plan) && Array.isArray(value.assignments) && value.assignments.every((assignment) =>
+      isRecord(assignment) && isString(assignment.id) && isStatus(assignment.status));
   return false;
 };
 
@@ -108,6 +151,7 @@ const isWorkspace = (value: unknown): value is Record<string, unknown> =>
   isRecord(value.account) &&
   isString(value.account.email) &&
   isString(value.account.role) &&
+  optionalStrings(value.account, ["name", "phone"]) &&
   isPlan(value.plan) &&
   typeof value.hasActiveDraft === "boolean" &&
   Array.isArray(value.savedPlans) &&
@@ -124,6 +168,8 @@ const isWorkspace = (value: unknown): value is Record<string, unknown> =>
   value.recentlyDeleted.every(isRecentlyDeletedItem) &&
   Array.isArray(value.favourites) &&
   value.favourites.every(isString) &&
+  (value.activeTeachingSession === undefined || (isRecord(value.activeTeachingSession) &&
+    isPlan(value.activeTeachingSession.plan) && isRecoverableTeachingSession(value.activeTeachingSession))) &&
   isPreferences(value.instructorPreferences);
 
 export const parseWorkspaceBackup = <T>(

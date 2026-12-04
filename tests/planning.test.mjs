@@ -40,8 +40,65 @@ import {
   authRedirectUrl,
   authTokensFromUrl,
   isExpiredAuthLink,
+  isNativeAuthCallback,
   passwordResetErrorMessage,
 } from "../src/authLinks.ts";
+import { createSecureSessionStorage } from "../src/sessionStorage.ts";
+
+test("native auth callbacks accept only the configured app path", () => {
+  assert.equal(isNativeAuthCallback("blushbodies://auth#type=recovery"), true);
+  assert.equal(isNativeAuthCallback("blushbodies://auth/?type=signup"), true);
+  assert.equal(isNativeAuthCallback("blushbodies://other#type=recovery"), false);
+  assert.equal(isNativeAuthCallback("blushbodies://auth/other"), false);
+  assert.equal(isNativeAuthCallback("https://auth/"), false);
+});
+
+test("native session storage migrates existing sessions and handles full-size Unicode sessions", async () => {
+  const secureData = new Map();
+  const legacyData = new Map();
+  const makeStorage = (data) => ({
+    getItem: async (key) => data.get(key) ?? null,
+    setItem: async (key, value) => {
+      assert(Buffer.byteLength(value, "utf8") < 2048);
+      data.set(key, value);
+    },
+    removeItem: async (key) => { data.delete(key); },
+  });
+  const key = "test-auth-session";
+  const value = "🍎".repeat(401) + "test-session".repeat(200);
+  legacyData.set(key, value);
+  let generation = 0;
+  const store = createSecureSessionStorage(makeStorage(secureData), makeStorage(legacyData), () => `gen-${++generation}`);
+  assert.equal(await store.getItem(key), value);
+  assert.equal(legacyData.has(key), false);
+  assert(secureData.size > 2);
+  assert.equal(await store.getItem(key), value);
+  await store.setItem(key, "refreshed session");
+  assert.equal(await store.getItem(key), "refreshed session");
+  assert.equal(secureData.size, 2);
+  await store.removeItem(key);
+  assert.equal(await store.getItem(key), null);
+  assert.equal(secureData.size, 0);
+});
+
+test("a failed secure session write preserves the last usable session", async () => {
+  const values = new Map();
+  const secure = {
+    getItem: async (key) => values.get(key) ?? null,
+    setItem: async (key, value) => {
+      if (key.endsWith("gen-2.1")) throw new Error("Storage unavailable");
+      values.set(key, value);
+    },
+    removeItem: async (key) => { values.delete(key); },
+  };
+  const legacy = { getItem: async () => null, setItem: async () => {}, removeItem: async () => {} };
+  let generation = 0;
+  const store = createSecureSessionStorage(secure, legacy, () => `gen-${++generation}`);
+  await store.setItem("auth", "old session");
+  await assert.rejects(store.setItem("auth", "new session".repeat(100)), /Storage unavailable/);
+  assert.equal(await store.getItem("auth"), "old session");
+  assert.equal(values.size, 2);
+});
 
 const movement = (id, position = "Standing", phase = "Main", duration = MOVEMENT_DURATION_SECONDS) => ({
   id, title: id, position, phase, duration, cue: "Test cue",
@@ -213,6 +270,26 @@ test("workspace backup validation rejects damaged and wrong-account data", () =>
     }),
     (error) => error instanceof WorkspaceBackupError && error.code === "wrong-account",
   );
+});
+
+test("workspace backup validation rejects damaged nested records before restore", () => {
+  const account = { email: "coach@example.com", role: "instructor" };
+  const booking = { id: "booked", date: "2026-12-04", time: "14:45", level: "Beginner", lesson: "Week 1", status: "READY" };
+  const damaged = [
+    { plan: plan([null]) },
+    { savedPlans: [plan([movement("move", "Standing", "Main", -60)])] },
+    { plan: { ...plan(), brief: { ...plan().brief, equipment: undefined } } },
+    { schedule: [{ ...booking, date: "2026-02-30" }] },
+    { schedule: [{ ...booking, time: "25:00" }] },
+    { schedule: [{ ...booking, status: "UNKNOWN" }] },
+    { sessionHistory: [{ startedAt: 1, endedAt: 2, completed: 0, total: 0, plannedSeconds: 1, actualSeconds: 1 }] },
+    { libraryMovements: [libraryMovement("move", { cues: [null] })] },
+    { libraryMovements: [libraryMovement("move", { manual: { document: "Manual" } })] },
+  ];
+  for (const overrides of damaged) {
+    const raw = JSON.stringify(createWorkspaceBackupEnvelope(backupWorkspace(overrides)));
+    assert.throws(() => parseWorkspaceBackup(raw, account), (error) => error.code === "invalid-workspace");
+  }
 });
 
 test("restored movement image names cannot escape their storage directory", () => {
@@ -438,6 +515,15 @@ test("schedule filters separate operational class states", () => {
   assert.deepEqual(filterSchedule(schedule, "Needs plan", now).map((slot) => slot.id), ["needed"]);
   assert.deepEqual(filterSchedule(schedule, "Drafts", now).map((slot) => slot.id), ["draft"]);
   assert.deepEqual(filterSchedule(schedule, "Cancelled", now).map((slot) => slot.id), ["cancelled"]);
+});
+
+test("today's ready classes stay in the schedule when their start time arrives", () => {
+  const ready = { id: "ready", date: "2026-12-04", time: "14:45", status: "READY" };
+  const active = { ...ready, id: "ongoing", date: "2026-12-03", status: "IN PROGRESS" };
+  const prior = { ...ready, id: "prior", date: "2026-12-03" };
+  for (const now of [new Date(2026, 11, 4, 14, 44), new Date(2026, 11, 4, 14, 45), new Date(2026, 11, 4, 18)]) {
+    assert.deepEqual(filterSchedule([ready, prior, active], "Upcoming", now).map((slot) => slot.id), ["ongoing", "ready"]);
+  }
 });
 
 test("cancelled classes do not block the next available time", () => {

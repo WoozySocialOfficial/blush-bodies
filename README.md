@@ -1,13 +1,13 @@
 <h1>Blush Bodies Planner Privacy Policy</h1>
 
-<p>Last updated November 30, 2026</p>
+<p>Last updated December 4, 2026</p>
 
 <p>Blush Bodies provides Blush Bodies Planner, an instructor workspace for planning, scheduling and teaching Pilates classes. This policy covers the mobile app and its web version. For privacy questions or requests, email <a href="mailto:app@blushbodies.com">app@blushbodies.com</a>.</p>
 
 <h2>Information we use</h2>
 
 <ul>
-  <li><strong>Account and sign-in.</strong> We use the name and email address you provide, your account and workspace identifiers, and your workspace role to manage access. Supabase handles authentication, including passwords, account verification, and password resets. The app stores a session on your device or browser so you can stay signed in.</li>
+  <li><strong>Account and sign-in.</strong> We use the name and email address you provide, your account and workspace identifiers, and your workspace role to manage access. Supabase handles authentication, including passwords, account verification, and password resets. The mobile app keeps sign-in tokens in device-protected storage. The web app keeps its session in browser storage so you can stay signed in.</li>
   <li><strong>Workspace content.</strong> We store class drafts, saved plans, schedules, teaching progress and session history, favourites, preferences, and custom movement details. We use this information to save your work, sync it across your devices, and make it available to the members of a shared workspace. A copy may be cached on a device or browser for offline use.</li>
   <li><strong>Movement photos.</strong> If you use the photo picker, the app uses the image you select for the movement. A selected image or its reference can be stored with the movement. Workspace backups can include copies of your custom photos.</li>
   <li><strong>Calendar exports.</strong> If you choose Add to Calendar, the app passes the class title, schedule and lesson details to your calendar app or to Google Calendar, or gives you a calendar file. Your calendar provider handles any event you save there.</li>
@@ -21,6 +21,8 @@
 <h2>Retention and deletion</h2>
 
 <p>Account and workspace records are kept while they are needed to operate your account or workspace. Movements and plans moved to Recently Deleted can be restored for up to 30 days unless permanently deleted sooner. Service logs and backup copies may be kept separately for security, recovery or legal obligations and are removed through the relevant retention process.</p>
+
+<p>Signing out clears the sign-in session on the device you are using. If the app can confirm that your workspace has synced, it also clears that device’s workspace cache and local recovery snapshots. If edits are still waiting to sync, the app keeps the local copy so you can recover those edits when you sign in again.</p>
 
 <p>To delete your account in the app, go to <strong>Profile → App Data &amp; Reset → Delete Account</strong>. Deletion removes your account, membership and workspaces that only you use. Content in a shared workspace can remain available to its other instructors. Files you exported and events you added to your calendar are separate copies you can remove where you saved them.</p>
 

@@ -34,24 +34,32 @@ export const listRemoteWorkspaces = async (): Promise<RemoteWorkspace[]> => {
   });
 };
 
-export const loadRemoteWorkspaceState = async <T>(
-  workspaceId: string,
-): Promise<RemoteWorkspaceState<T>> => {
-  const client = requireSupabase();
-  const { data, error } = await client
-    .from("workspace_state")
-    .select("data, revision, updated_at")
-    .eq("workspace_id", workspaceId)
-    .single();
+const workspaceStateQuery = (workspaceId: string) =>
+  requireSupabase().from("workspace_state").select("data, revision, updated_at").eq("workspace_id", workspaceId);
+
+const workspaceStateFromRow = <T>(row: { data: unknown; revision: unknown; updated_at: string }): RemoteWorkspaceState<T> => ({
+  data: row.data as T,
+  revision: Number(row.revision),
+  updatedAt: row.updated_at,
+});
+
+export const loadRemoteWorkspaceState = async <T>(workspaceId: string): Promise<RemoteWorkspaceState<T>> => {
+  const { data, error } = await workspaceStateQuery(workspaceId).single();
   if (error) throw error;
-  return {
-    data: data.data as T,
-    revision: Number(data.revision),
-    updatedAt: data.updated_at,
-  };
+  return workspaceStateFromRow<T>(data);
 };
 
-export const saveRemoteWorkspaceState = async <T>(
+export const loadRemoteWorkspaceUpdate = async <T>(
+  workspaceId: string,
+  revision: number,
+  signal: AbortSignal,
+): Promise<RemoteWorkspaceState<T> | null> => {
+  const { data, error } = await workspaceStateQuery(workspaceId).gt("revision", revision).abortSignal(signal).maybeSingle();
+  if (error) throw error;
+  return data ? workspaceStateFromRow<T>(data) : null;
+};
+
+export const saveRemoteWorkspaceState = async <T extends { account?: unknown }>(
   workspaceId: string,
   expectedRevision: number,
   data: T,
@@ -60,7 +68,8 @@ export const saveRemoteWorkspaceState = async <T>(
   const { data: revision, error } = await client.rpc("save_workspace_state", {
     p_workspace_id: workspaceId,
     p_expected_revision: expectedRevision,
-    p_data: data,
+    // Account details belong to the signed-in profile, separate from shared class data.
+    p_data: { ...data, account: {} },
   });
   if (error) throw error;
   return Number(revision);

@@ -85,7 +85,8 @@ export const filterSchedule = <T extends SchedulePoint>(
         return (
           !isFinishedClass(slot) &&
           slot.status !== "CANCELLED" &&
-          isFutureScheduleSlot(slot, now)
+          (slot.date >= localDateKey(now) || slot.status === "IN PROGRESS" ||
+            scheduleSlotStartsAt(slot).getTime() + classDurationMinutes(slot.classType) * 60_000 > now.getTime())
         );
       if (filter === "Completed") return isFinishedClass(slot);
       if (filter === "Needs plan") return slot.status === "NEEDS PLAN";

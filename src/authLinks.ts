@@ -15,6 +15,17 @@ const authParameters = (url: string) => {
 export const isExpiredAuthLink = (url: string) =>
   authParameters(url).get("error_code") === "otp_expired";
 
+export const isNativeAuthCallback = (url: string) => {
+  try {
+    const callback = new URL(url);
+    return callback.protocol === "blushbodies:" && callback.hostname === "auth" &&
+      !callback.username && !callback.password && !callback.port &&
+      (callback.pathname === "" || callback.pathname === "/");
+  } catch {
+    return false;
+  }
+};
+
 export const authTokensFromUrl = (url: string): AuthLinkTokens | null => {
   try {
     const parameters = authParameters(url);

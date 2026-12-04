@@ -1,6 +1,9 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { Platform } from "react-native";
+import * as SecureStore from "expo-secure-store";
+import { randomUUID } from "expo-crypto";
+import { createSecureSessionStorage } from "./sessionStorage";
 
 const supabaseUrl = process.env.EXPO_PUBLIC_SUPABASE_URL?.trim();
 const supabasePublishableKey =
@@ -22,10 +25,20 @@ export const takeInitialWebAuthUrl = () => {
   return url;
 };
 
+const secureStoreOptions: SecureStore.SecureStoreOptions = {
+  keychainService: "blush-bodies.auth",
+  keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY,
+};
+const authStorage = Platform.OS === "web" ? AsyncStorage : createSecureSessionStorage({
+  getItem: (key) => SecureStore.getItemAsync(key, secureStoreOptions),
+  setItem: (key, value) => SecureStore.setItemAsync(key, value, secureStoreOptions),
+  removeItem: (key) => SecureStore.deleteItemAsync(key, secureStoreOptions),
+}, AsyncStorage, randomUUID);
+
 export const supabase: SupabaseClient | null = supabaseConfigured
   ? createClient(supabaseUrl!, supabasePublishableKey!, {
       auth: {
-        storage: AsyncStorage,
+        storage: authStorage,
         autoRefreshToken: true,
         persistSession: true,
         detectSessionInUrl: Platform.OS === "web",
@@ -44,4 +57,14 @@ export const requireSupabase = (): SupabaseClient => {
 export const deleteCurrentAccount = async () => {
   const { error } = await requireSupabase().rpc("delete_my_account");
   if (error) throw error;
+};
+
+export const signOutCurrentDevice = async () => {
+  const { auth } = requireSupabase();
+  const { error } = await auth.signOut({ scope: "local" });
+  // A network error can follow successful removal of this device's session.
+  if (error) {
+    const { data, error: sessionError } = await auth.getSession();
+    if (sessionError || data.session) throw sessionError ?? error;
+  }
 };

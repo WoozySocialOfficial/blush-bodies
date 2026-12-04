@@ -18,10 +18,12 @@ import { mergeWorkspace, sameWorkspaceValue, type WorkspaceChoices, type Workspa
 import {
   listRemoteWorkspaces,
   loadRemoteWorkspaceState,
+  loadRemoteWorkspaceUpdate,
   saveRemoteWorkspaceState,
 } from "./src/remoteWorkspace";
 import {
   deleteCurrentAccount,
+  signOutCurrentDevice,
   requireSupabase,
   supabase,
   supabaseConfigured,
@@ -31,6 +33,7 @@ import {
   authRedirectUrl,
   authTokensFromUrl,
   isExpiredAuthLink,
+  isNativeAuthCallback,
   passwordResetErrorMessage,
 } from "./src/authLinks";
 import {
@@ -137,6 +140,7 @@ import {
   useContext,
   useDeferredValue,
   useEffect,
+  useEffectEvent,
   useImperativeHandle,
   useMemo,
   useRef,
@@ -288,6 +292,8 @@ const userStorageKey = (account: Pick<Account, "role" | "email">) =>
   `${USER_STORAGE_PREFIX}${account.role}/${account.email.toLowerCase()}`;
 const workspaceSyncKey = (key: string) => `${key}/cloud-sync`;
 const workspaceBaseKey = (key: string) => `${key}/cloud-base`;
+const preRestoreBackupKey = (account: Account) =>
+  `${WORKSPACE_RECOVERY_PREFIX}${account.role}/${account.email.toLowerCase()}/before-restore`;
 const workspaceRevisionConflict = (error: unknown) =>
   workspaceErrorMessage(error).includes("Workspace changed on another device");
 const legacyWalkthroughStorageKey = (account: Pick<Account, "role" | "email">) =>
@@ -324,6 +330,8 @@ const INVALID_CREDENTIAL_SALT = "blush-bodies-invalid-credential";
 const SIGN_IN_FAILURE_LIMIT = 5;
 const SIGN_IN_LOCK_MS = 30_000;
 const SESSION_BACKGROUND_LOCK_MS = 5 * 60_000;
+const WORKSPACE_SYNC_INTERVAL_MS = 15_000;
+const WORKSPACE_REFRESH_TIMEOUT_MS = 8_000;
 const signInAttempts = new Map<
   string,
   { failures: number; blockedUntil: number; lastFailure: number }
@@ -2404,6 +2412,7 @@ function ScheduleManager({
   save,
   cancel,
   remove,
+  openBooking,
 }: {
   schedule: ScheduledClass[];
   initialEditId?: string;
@@ -2411,6 +2420,7 @@ function ScheduleManager({
   save: (slot: ScheduledClass) => void;
   cancel: (slot: ScheduledClass) => void;
   remove: (id: string) => void;
+  openBooking: (slot: ScheduledClass) => void;
 }) {
   const { confirmAction, showAlert } = useAppDialog();
   const list = useRef<FlatList<ScheduledClass>>(null);
@@ -2609,7 +2619,7 @@ function ScheduleManager({
             accessibilityState={{ checked: filter === option }}
             accessibilityLabel={`${option} schedule filter`}
           >
-            <Pill label={option} active={filter === option} />
+            <Pill label={option === "Upcoming" ? "Today & upcoming" : option} active={filter === option} />
           </Pressable>
         ))}
       </ScrollView>
@@ -2626,67 +2636,60 @@ function ScheduleManager({
       maxToRenderPerBatch={8}
       windowSize={7}
       ListHeaderComponent={listHeader}
-      renderItem={({ item: slot }) => (
-        <View
-          style={[
-            s.assignCard,
-            slot.status === "CANCELLED" && s.cancelledClassCard,
-          ]}
-        >
-          <View style={s.time}>
-            <Text style={s.timeText}>{slot.time}</Text>
-            <Text style={s.duration}>{classDurationMinutes(slot.classType)} min</Text>
+      renderItem={({ item: slot }) => {
+        const action = slot.status === "CANCELLED" ? undefined
+          : isFinishedClass(slot) ? "Review Summary"
+          : slot.status === "IN PROGRESS" ? "Resume Class"
+          : slot.status === "READY" ? "Start Class" : "Choose Plan";
+        return (
+          <View style={[s.assignCard, s.scheduleCard, slot.status === "CANCELLED" && s.cancelledClassCard]}>
+            <View style={s.row}>
+              <View style={s.flex}>
+                <Text style={s.moveTitle}>{scheduledClassLabel(slot)}</Text>
+                <Text style={s.sub}>{slot.lesson}</Text>
+                <Text style={s.duration}>{classDateLabel(slot.date, true)} · {slot.time} · {classDurationMinutes(slot.classType)} min</Text>
+              </View>
+              <Pill label={slot.status} active green={slot.status === "READY" || slot.status === "COMPLETED"} />
+            </View>
+            <View style={s.row}>
+              <View style={s.flex}>
+                {action ? (
+                  <Pressable style={s.assignCompact} accessibilityRole="button"
+                    accessibilityLabel={`${action} for ${scheduledClassLabel(slot)} at ${slot.time}`}
+                    onPress={() => openBooking(slot)}>
+                    <Text style={s.assignCompactText}>{action}</Text>
+                  </Pressable>
+                ) : null}
+              </View>
+              <View style={s.scheduleTools}>
+                {slot.status !== "CANCELLED" && slot.status !== "IN PROGRESS" && !isFinishedClass(slot) ? (
+                  <>
+                    <Pressable style={s.scheduleIconAction} accessibilityRole="button"
+                      accessibilityLabel={`Add ${scheduledClassLabel(slot)} class to calendar`}
+                      onPress={() => void addClassToCalendar(slot, showAlert)}>
+                      <CalendarPlus size={18} color={C.rose} />
+                    </Pressable>
+                    <Pressable style={s.scheduleIconAction} accessibilityRole="button"
+                      accessibilityLabel={`Reschedule ${scheduledClassLabel(slot)} class`}
+                      onPress={() => edit(slot)}>
+                      <CalendarDays size={18} color={C.muted} />
+                    </Pressable>
+                  </>
+                ) : null}
+                {slot.status !== "IN PROGRESS" && !isFinishedClass(slot) ? (
+                  <Pressable style={s.scheduleIconAction} accessibilityRole="button"
+                    accessibilityLabel={slot.status === "CANCELLED"
+                      ? `Permanently delete cancelled ${scheduledClassLabel(slot)} class`
+                      : `Cancel ${scheduledClassLabel(slot)} class`}
+                    onPress={() => confirmRemove(slot)}>
+                    {slot.status === "CANCELLED" ? <Trash2 size={18} color="#A34848" /> : <X size={18} color={C.rose} />}
+                  </Pressable>
+                ) : null}
+              </View>
+            </View>
           </View>
-          <View style={s.flex}>
-            <Text style={s.moveTitle}>{scheduledClassLabel(slot)}</Text>
-            <Text style={s.sub}>{slot.lesson}</Text>
-            <Text style={s.duration}>{classDateLabel(slot.date, true)}</Text>
-          </View>
-          <View style={s.scheduleTools}>
-            <Pill
-              label={slot.status.replace("_", " ")}
-              active
-              green={slot.status === "READY" || slot.status === "COMPLETED"}
-            />
-            {slot.status !== "CANCELLED" && slot.status !== "IN PROGRESS" && !isFinishedClass(slot) ? (
-              <>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={`Add ${scheduledClassLabel(slot)} class to calendar`}
-                onPress={() => void addClassToCalendar(slot, showAlert)}
-                hitSlop={10}
-              >
-                <CalendarPlus size={18} color={C.rose} />
-              </Pressable>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={`Reschedule ${scheduledClassLabel(slot)} class`}
-                onPress={() => edit(slot)}
-                hitSlop={10}
-              >
-                <CalendarDays size={18} color={C.muted} />
-              </Pressable>
-              </>
-            ) : null}
-            {slot.status !== "IN PROGRESS" && !isFinishedClass(slot) ? <Pressable
-              onPress={() => confirmRemove(slot)}
-              hitSlop={10}
-              accessibilityRole="button"
-              accessibilityLabel={
-                slot.status === "CANCELLED"
-                  ? `Permanently delete cancelled ${scheduledClassLabel(slot)} class`
-                  : `Cancel ${scheduledClassLabel(slot)} class`
-              }
-            >
-              {slot.status === "CANCELLED" ? (
-                <Trash2 size={18} color="#A34848" />
-              ) : (
-                <X size={18} color={C.rose} />
-              )}
-            </Pressable> : null}
-          </View>
-        </View>
-      )}
+        );
+      }}
       ListEmptyComponent={
         <View style={s.emptyCard}>
           <Text style={s.sub}>No {filter.toLowerCase()} classes.</Text>
@@ -2893,21 +2896,23 @@ function ClassDateTime({
 function ClassTypePicker({
   value,
   onChange,
+  forMovement = false,
 }: {
-  value: ClassType;
+  value: ClassType | undefined;
   onChange: (value: ClassType) => void;
+  forMovement?: boolean;
 }) {
   return (
     <View style={s.selectGroup}>
-      <Text style={s.label}>CLASS TYPE</Text>
+      <Text style={s.label}>{forMovement ? "MOVEMENT TYPE" : "CLASS TYPE"}</Text>
       <View style={s.sequenceModes}>
         {(["Mat", "Reformer"] as const).map((option) => (
           <Pressable key={option} onPress={() => onChange(option)}
             accessibilityRole="radio" aria-checked={value === option}
-            accessibilityLabel={`${option} class type`}
+            accessibilityLabel={`${option} ${forMovement ? "movement" : "class"} type`}
             style={[s.sequenceMode, value === option && s.sequenceModeOn]}>
             <Text style={[s.planOptionText, value === option && s.roseText]}>
-              {option} · {classDurationMinutes(option)} min
+              {forMovement ? option : `${option} · ${classDurationMinutes(option)} min`}
             </Text>
           </Pressable>
         ))}
@@ -3148,6 +3153,7 @@ function Generated({
   plan,
   library,
   schedule,
+  syncStatus,
   bookedClass,
   dismissBooking,
   back,
@@ -3160,6 +3166,7 @@ function Generated({
   plan: ClassPlan;
   library: LibraryMovement[];
   schedule: ScheduledClass[];
+  syncStatus?: "saved" | "saving" | "error";
   bookedClass?: ScheduledClass;
   dismissBooking: () => void;
   back: () => void;
@@ -3214,6 +3221,11 @@ function Generated({
           <Text style={s.sub}>
             {classDateLabel(plan.brief.scheduledDate, true)} at{" "}
             {plan.brief.scheduledTime}
+          </Text>
+        ) : null}
+        {saved && syncStatus && syncStatus !== "error" ? (
+          <Text style={s.duration} accessibilityLiveRegion="polite">
+            {syncStatus === "saving" ? "Saved on this device. Syncing…" : "Synced online."}
           </Text>
         ) : null}
         <View style={s.row}>
@@ -4905,20 +4917,24 @@ function Library({
 function CustomMovement({
   back,
   save,
-  initialClassType,
   initialPhase,
   initialMovement,
 }: {
   back: () => void;
   save: (movement: LibraryMovement) => void;
-  initialClassType: ClassType;
   initialPhase?: Phase;
   initialMovement?: LibraryMovement;
 }) {
+  const [classType, setClassType] = useState<ClassType | undefined>(() =>
+    initialMovement ? classTypeForEquipment(initialMovement.equipment) : undefined,
+  );
   const [name, setName] = useState(initialMovement?.name ?? "");
   const [position, setPosition] = useState(initialMovement?.position ?? "Standing");
   const [level, setLevel] = useState(initialMovement?.level ?? "Beginner");
-  const [equipment, setEquipment] = useState(initialMovement?.equipment ?? initialClassType);
+  const [equipment, setEquipment] = useState(() =>
+    movementEquipment(initialMovement?.equipment ?? "")
+      .filter((item) => item.toLowerCase() !== "reformer").join(", "),
+  );
   const [cue, setCue] = useState(initialMovement?.cues.join("\n") ?? "");
   const [formCheck, setFormCheck] = useState(initialMovement?.formCheck ?? "");
   const [phases, setPhases] = useState<Phase[]>(initialMovement?.phases ?? [initialPhase ?? "Main"]);
@@ -4981,6 +4997,16 @@ function CustomMovement({
     }
   };
   const submit = () => {
+    if (!classType) {
+      setError("Choose Mat or Reformer for this movement.");
+      return;
+    }
+    const equipmentItems = movementEquipment(equipment);
+    if (classType === "Mat" && equipmentItems.some((item) =>
+      ["reformer", "reformer box"].includes(item.toLowerCase()))) {
+      setError("Remove the Reformer equipment or choose Reformer as the movement type.");
+      return;
+    }
     if (!name.trim()) {
       setError("Enter a movement name.");
       return;
@@ -5001,8 +5027,10 @@ function CustomMovement({
       imageUri,
       position,
       level,
-      equipment: equipment.trim() || "None",
-      duration: movementDurationSeconds(classTypeForEquipment(equipment)),
+      equipment: classType === "Reformer"
+        ? ["Reformer", ...equipmentItems.filter((item) => item.toLowerCase() !== "reformer")].join(", ")
+        : equipmentItems.join(", ") || "None",
+      duration: movementDurationSeconds(classType),
       cues: cue.split("\n").map((line) => line.trim()).filter(Boolean),
       formCheck: formCheck.trim(),
       phases,
@@ -5019,6 +5047,7 @@ function CustomMovement({
           ? reviewing ? "Review Movement" : "Edit Movement"
           : "New Movement"} back={back} />
         <View style={s.form}>
+          <ClassTypePicker value={classType} onChange={(type) => { setClassType(type); setError(""); }} forMovement />
           {initialMovement?.reference ? <MovementReference reference={initialMovement.reference} /> : null}
           <Text style={s.label}>
             {!imageUri && initialMovement && aiMovementArtwork[initialMovement.id] ? "AI-GENERATED DEMONSTRATION" : "MOVEMENT PHOTO"}
@@ -5090,20 +5119,22 @@ function CustomMovement({
               </Pressable>
             ))}
           </View>
-          <Text style={s.label}>EQUIPMENT</Text>
+          <Text style={s.label}>OPTIONAL EQUIPMENT</Text>
           <TextInput
             value={equipment}
             accessibilityLabel="Equipment"
-            onChangeText={setEquipment}
-            placeholder="Mat, band or none"
+            onChangeText={(value) => { setEquipment(value); setError(""); }}
+            placeholder={classType === "Reformer" ? "e.g. Reformer Box" : "e.g. Mat or Band"}
             placeholderTextColor={C.muted}
             style={s.formInput}
           />
-          <Text style={s.label}>{sideMode === "paired" ? "TIME PER SIDE" : "MOVEMENT TIME"}</Text>
-          <View style={s.fixedDurationField}>
-            <Text style={s.fixedDurationValue}>01:15</Text>
-            <Text style={s.fixedDurationNote}>Standard class timing</Text>
-          </View>
+          {classType ? <>
+            <Text style={s.label}>{sideMode === "paired" ? "TIME PER SIDE" : "MOVEMENT TIME"}</Text>
+            <View style={s.fixedDurationField}>
+              <Text style={s.fixedDurationValue}>{fmt(movementDurationSeconds(classType))}</Text>
+              <Text style={s.fixedDurationNote}>Standard class timing</Text>
+            </View>
+          </> : null}
           <Text style={s.label}>SIDES</Text>
           <View style={s.options}>
             {(["together", "paired", "alternating"] as const).map((option) => (
@@ -5142,10 +5173,10 @@ function CustomMovement({
             placeholderTextColor={C.muted}
             style={s.notes}
           />
-          {error ? <Text style={s.formError}>{error}</Text> : null}
         </View>
       </ScrollView>
       <View style={s.sticky}>
+        {error ? <Text style={s.formError} accessibilityLiveRegion="polite">{error}</Text> : null}
         <Main label={reviewing ? "Approve Movement" : "Save to Library"} onPress={submit} />
       </View>
     </View>
@@ -5709,6 +5740,7 @@ function DataSettings({
   customMovements,
   back,
   backup,
+  previousBackup,
   restoreBackup,
   reset,
   deleteAccount,
@@ -5720,6 +5752,7 @@ function DataSettings({
   customMovements: number;
   back: () => void;
   backup: () => Promise<void>;
+  previousBackup?: () => Promise<void>;
   restoreBackup: () => Promise<void>;
   reset: () => void;
   deleteAccount?: () => Promise<string | null>;
@@ -5830,6 +5863,9 @@ function DataSettings({
           </Text>
         </View>
       </Pressable>
+      {previousBackup ? (
+        <Outline label="Export backup from before last restore" onPress={() => void previousBackup()} />
+      ) : null}
       <Text style={s.group}>{sharedWorkspace ? "LOCAL CACHE" : "DELETE ACCOUNT"}</Text>
       {sharedWorkspace ? (
         <Outline label="Clear local cache and sign out" onPress={() => { if (!deleting) confirmReset(); }} />
@@ -6568,7 +6604,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     null,
   );
   const [sessionDetailsReturn, setSessionDetailsReturn] = useState<
-    "home" | "insights"
+    "home" | "insights" | "schedule"
   >("home");
   const [sessionHistory, setSessionHistory] = useState<SessionResult[]>([]);
   const [activeTeachingSession, setActiveTeachingSession] = useState<
@@ -6589,7 +6625,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
   const [assignmentSlotId, setAssignmentSlotId] = useState<
     string | undefined
   >();
-  const [schedulePlanReturn, setSchedulePlanReturn] = useState<"managePlan" | "generated" | "home">("home");
+  const [schedulePlanReturn, setSchedulePlanReturn] = useState<"managePlan" | "generated" | "home" | "schedule">("home");
   const [classCreatorReturn, setClassCreatorReturn] = useState<"home" | "classes" | "assign">("home");
   const [libraryMovements, setLibraryMovements] =
     useState<LibraryMovement[]>(initialLibrary);
@@ -6630,17 +6666,31 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
   const accountDeletionInProgress = useRef(false);
   const saveGeneration = useRef(0);
   const workspaceSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const localWorkspaceOperation = useRef(false);
+  const [workspaceOperationLabel, setWorkspaceOperationLabel] = useState<string>();
+  const [hasPreRestoreBackup, setHasPreRestoreBackup] = useState(false);
+  useEffect(() => {
+    if (screen !== "dataSettings") return;
+    let active = true;
+    setHasPreRestoreBackup(false);
+    void AsyncStorage.getItem(preRestoreBackupKey(account)).then((stored) => {
+      if (active) setHasPreRestoreBackup(Boolean(stored));
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, [screen, account]);
   const latestStoredData = useRef<StoredAppData | null>(null);
   const remoteWorkspaceId = useRef<string | null>(null);
   const remoteWorkspaceRevision = useRef(0);
   const remoteWorkspaceBase = useRef<WorkspaceBase | null>(null);
   const remoteWorkspaceHydrated = useRef<"saved" | "error" | null>(null);
-  const lastRemoteSave = useRef<{ workspaceId: string; key: string; value: string } | null>(null);
+  const lastRemoteSave = useRef<{ workspaceId: string; key: string; data: StoredAppData } | null>(null);
+  const workspaceRefresh = useRef<AbortController | null>(null);
   const backgroundedAt = useRef<number | null>(null);
   useEffect(
     () => () => {
       if (undoTimer.current) clearTimeout(undoTimer.current);
       if (workspaceSaveTimer.current) clearTimeout(workspaceSaveTimer.current);
+      workspaceRefresh.current?.abort();
       const latest = latestStoredData.current;
       if (latest) {
         saveChain.current = saveChain.current
@@ -6655,9 +6705,9 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
   useEffect(() => {
     void AsyncStorage.removeItem(LEGACY_STORAGE_KEY).catch(() => undefined);
   }, []);
-  const saveScheduledClass = (slot: ScheduledClass, confirmExistingBooking = false) => {
+  const saveScheduledClass = (slot: ScheduledClass) => {
     setSchedule((current) => upsertScheduleSlot(current, slot));
-    if ((confirmExistingBooking || !schedule.some((current) => current.id === slot.id)) &&
+    if (!schedule.some((current) => current.id === slot.id) &&
         slot.status !== "CANCELLED" && !isFinishedClass(slot) &&
         isFutureScheduleSlot(slot, new Date())) setCalendarOfferId(slot.id);
   };
@@ -6678,6 +6728,80 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
       instructorPreferences,
       activeTeachingSession,
     });
+  const writeWorkspaceCache = async (
+    key: string, local: StoredAppData, workspaceId: string, revision: number, pending: boolean,
+  ) => {
+    const base = remoteWorkspaceBase.current;
+    const cache = {
+      base: pending && base?.workspaceId === workspaceId && base.revision === revision ? JSON.stringify(base) : "",
+      sync: JSON.stringify({ workspaceId, revision, pending }),
+      local: JSON.stringify(local),
+    };
+    await AsyncStorage.multiSet([
+      [workspaceBaseKey(key), cache.base],
+      [workspaceSyncKey(key), cache.sync],
+      [key, cache.local],
+    ]);
+    savePendingBrowserWorkspace(key, pending ? cache : undefined);
+  };
+  const matchesSyncedWorkspace = (local: StoredAppData, workspaceId: string, key: string) => {
+    const last = lastRemoteSave.current;
+    if (last?.workspaceId !== workspaceId || last.key !== key) return false;
+    // With no draft, the current plan is just the plan this device has open.
+    const data = !local.hasActiveDraft && !last.data.hasActiveDraft ? { ...local, plan: last.data.plan } : local;
+    return sameWorkspaceValue(data, last.data);
+  };
+  const persistWorkspaceChange = async (
+    label: string,
+    prepare: (current: StoredAppData) => Promise<StoredAppData> | StoredAppData,
+    apply: (saved: StoredAppData, syncPending: boolean) => void | Promise<void>,
+    skipSyncedCacheWrite = false,
+  ) => {
+    if (localWorkspaceOperation.current || accountDeletionInProgress.current) return;
+    localWorkspaceOperation.current = true;
+    setWorkspaceOperationLabel(label);
+    const key = userStorageKey(account);
+    const workspaceId = remoteWorkspaceId.current;
+    const hadPendingSave = workspaceSaveTimer.current !== null;
+    if (workspaceSaveTimer.current) clearTimeout(workspaceSaveTimer.current);
+    workspaceSaveTimer.current = null;
+    let committed = false;
+    try {
+      await saveChain.current;
+      const current = latestStoredData.current ?? storedData();
+      if (key !== userStorageKey(current.account) || workspaceId !== remoteWorkspaceId.current)
+        throw new Error("The workspace connection changed. Open your workspace and try again.");
+      const next = await prepare(current);
+      if (workspaceId !== remoteWorkspaceId.current)
+        throw new Error("The workspace connection changed. Open your workspace and try again.");
+      const pending = Boolean(workspaceId && !matchesSyncedWorkspace(next, workspaceId, key));
+      if (workspaceId && (pending || !skipSyncedCacheWrite)) {
+        const cacheKeys = [workspaceBaseKey(key), workspaceSyncKey(key), key];
+        const priorCache = await AsyncStorage.multiGet(cacheKeys);
+        try {
+          await writeWorkspaceCache(key, next, workspaceId, remoteWorkspaceRevision.current, pending);
+        } catch (error) {
+          // The web storage adapter can complete part of a multi-key write before it fails.
+          for (const [cacheKey, value] of priorCache) {
+            if (value === null) await AsyncStorage.removeItem(cacheKey).catch(() => undefined);
+            else await AsyncStorage.setItem(cacheKey, value).catch(() => undefined);
+          }
+          throw error;
+        }
+      } else if (!workspaceId) {
+        await AsyncStorage.setItem(key, JSON.stringify(next));
+      }
+      committed = true;
+      latestStoredData.current = next;
+      setSaveStatus(pending ? "saving" : "saved");
+      const completion = apply(next, pending);
+      if (completion) await completion;
+    } finally {
+      localWorkspaceOperation.current = false;
+      setWorkspaceOperationLabel(undefined);
+      if (!committed && hadPendingSave) retryWorkspaceSync();
+    }
+  };
   const queueWorkspaceSave = (
     stored: StoredAppData,
     key = userStorageKey(stored.account),
@@ -6694,26 +6818,12 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
         const current = latestStoredData.current;
         return current && userStorageKey(current.account) === storageKey ? current : stored;
       };
-      const syncKey = workspaceSyncKey(storageKey);
-      const writeCache = (local: StoredAppData, revision: number, pending: boolean) => {
-        const base = remoteWorkspaceBase.current;
-        const cache = {
-          base: pending && base?.workspaceId === workspaceId && base.revision === revision ? JSON.stringify(base) : "",
-          sync: JSON.stringify({ workspaceId, revision, pending }),
-          local: JSON.stringify(local),
-        };
-        savePendingBrowserWorkspace(storageKey, pending ? cache : undefined);
-        return AsyncStorage.multiSet([
-          [workspaceBaseKey(storageKey), cache.base],
-          [syncKey, cache.sync],
-          [storageKey, cache.local],
-        ]);
-      };
+      const writeCache = (local: StoredAppData, revision: number, pending: boolean) =>
+        writeWorkspaceCache(storageKey, local, workspaceId, revision, pending);
       let candidate = currentData();
       let revision = remoteWorkspaceRevision.current;
-      const last = lastRemoteSave.current;
-      if (!resolution && last?.workspaceId === workspaceId && last.key === storageKey &&
-          last.value === JSON.stringify(candidate)) return;
+      if (!resolution && !syncReview && saveStatus !== "error" &&
+          matchesSyncedWorkspace(candidate, workspaceId, storageKey)) return;
       const reconcile = async (online: StoredAppData, onlineRevision: number, choices?: WorkspaceChoices) => {
         if (remoteWorkspaceId.current !== workspaceId) throw new Error("The workspace changed.");
         const local = currentData();
@@ -6738,11 +6848,13 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
         setSyncReview(null);
         setSyncReviewOpen(false);
       };
+      let cachedLocally = false;
       try {
         if (resolution && resolution.review.revision >= revision)
           await reconcile(resolution.review.online, resolution.review.revision, resolution.choices);
         for (let attempt = 0; ; attempt++) {
           await writeCache(candidate, revision, true);
+          cachedLocally = true;
           if (remoteWorkspaceId.current !== workspaceId) return;
           try {
             revision = await saveRemoteWorkspaceState(workspaceId, revision, candidate);
@@ -6756,7 +6868,9 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
         }
       } catch (error) {
         if (generation === saveGeneration.current && workspaceErrorMessage(error) !== "Workspace review is needed.")
-          setPersistenceError("Saved on this device. Cloud sync is pending.");
+          setPersistenceError(cachedLocally
+            ? "Saved on this device. Cloud sync is pending and will retry automatically."
+            : "Could not save on this device. Keep the app open while saving retries.");
         throw error;
       }
       if (remoteWorkspaceId.current === workspaceId) {
@@ -6764,7 +6878,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
         remoteWorkspaceBase.current = { workspaceId, revision, data: candidate };
         const latest = currentData();
         await writeCache(latest, revision, !sameWorkspaceValue(latest, candidate));
-        lastRemoteSave.current = { workspaceId, key: storageKey, value: JSON.stringify(candidate) };
+        lastRemoteSave.current = { workspaceId, key: storageKey, data: candidate };
         setSyncReview(null);
       }
     };
@@ -6786,16 +6900,83 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     return task;
   };
   const retryWorkspaceSync = () => {
-    if (latestStoredData.current && !accountDeletionInProgress.current)
+    if (latestStoredData.current && !accountDeletionInProgress.current && !localWorkspaceOperation.current)
       void queueWorkspaceSave(latestStoredData.current).catch(() => undefined);
   };
+  const refreshWorkspace = useEffectEvent(async () => {
+    const current = latestStoredData.current;
+    const workspaceId = remoteWorkspaceId.current;
+    if (!signedIn || !current || !workspaceId || workspaceRefresh.current || syncReview ||
+        localWorkspaceOperation.current || accountDeletionInProgress.current ||
+        workspaceSaveTimer.current || saveStatus === "saving") return;
+    if (Platform.OS === "web" ? document.visibilityState === "hidden" || !navigator.onLine
+      : AppState.currentState !== "active") return;
+
+    const key = userStorageKey(current.account);
+    if (!matchesSyncedWorkspace(current, workspaceId, key)) {
+      retryWorkspaceSync();
+      return;
+    }
+    if (screen === "editor" || activeTeachingSession) return;
+
+    const revision = remoteWorkspaceRevision.current;
+    const generation = saveGeneration.current;
+    const request = new AbortController();
+    workspaceRefresh.current = request;
+    const timeout = setTimeout(() => request.abort(), WORKSPACE_REFRESH_TIMEOUT_MS);
+    const canApply = () => !request.signal.aborted && workspaceRefresh.current === request &&
+      remoteWorkspaceId.current === workspaceId && remoteWorkspaceRevision.current === revision &&
+      saveGeneration.current === generation && latestStoredData.current === current &&
+      !localWorkspaceOperation.current && !accountDeletionInProgress.current;
+    try {
+      const remote = await loadRemoteWorkspaceUpdate<Partial<StoredAppData>>(workspaceId, revision, request.signal);
+      clearTimeout(timeout);
+      if (!remote || remote.revision <= revision || !canApply()) return;
+      const task = saveChain.current.then(async () => {
+        const cache = readWorkspaceSync(await AsyncStorage.getItem(workspaceSyncKey(key)));
+        // Another browser tab can have unsynced work in the shared device cache.
+        if (!canApply() || cache?.pending || readPendingBrowserWorkspace(key)) return;
+        const online = normalizeWorkspace(remote.data, current.account, current.plan);
+        remoteWorkspaceRevision.current = remote.revision;
+        remoteWorkspaceBase.current = { workspaceId, revision: remote.revision, data: online };
+        lastRemoteSave.current = { workspaceId, key, data: online };
+        latestStoredData.current = online;
+        applyWorkspaceData(online, current);
+        await writeWorkspaceCache(key, online, workspaceId, remote.revision, false);
+      });
+      saveChain.current = task.catch(() => undefined);
+      await saveChain.current;
+    } catch {
+      // Keep the current workspace available and try again on the next check.
+    } finally {
+      clearTimeout(timeout);
+      if (workspaceRefresh.current === request) workspaceRefresh.current = null;
+    }
+  });
   useEffect(() => {
-    if (Platform.OS !== "web" || !signedIn || !supabaseConfigured || typeof window === "undefined") return;
-    window.addEventListener("online", retryWorkspaceSync);
-    return () => window.removeEventListener("online", retryWorkspaceSync);
+    if (!signedIn || !supabaseConfigured) return;
+    const check = () => void refreshWorkspace();
+    const timer = setInterval(check, WORKSPACE_SYNC_INTERVAL_MS);
+    if (Platform.OS === "web") {
+      window.addEventListener("online", check);
+      window.addEventListener("focus", check);
+      document.addEventListener("visibilitychange", check);
+    }
+    return () => {
+      clearInterval(timer);
+      workspaceRefresh.current?.abort();
+      if (Platform.OS === "web") {
+        window.removeEventListener("online", check);
+        window.removeEventListener("focus", check);
+        document.removeEventListener("visibilitychange", check);
+      }
+    };
   }, [signedIn]);
   useEffect(() => {
-    if (!signedIn || accountDeletionInProgress.current) return;
+    if (screen === "editor" || screen === "teach") workspaceRefresh.current?.abort();
+  }, [screen]);
+  useEffect(() => {
+    if (!signedIn || accountDeletionInProgress.current || localWorkspaceOperation.current) return;
     const stored = storedData();
     latestStoredData.current = stored;
     if (workspaceSaveTimer.current) clearTimeout(workspaceSaveTimer.current);
@@ -6807,13 +6988,18 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
       lastRemoteSave.current = workspaceId && hydrationStatus === "saved" ? {
         workspaceId,
         key: userStorageKey(stored.account),
-        value: JSON.stringify(stored),
+        data: stored,
       } : null;
       if (workspaceId && hydrationStatus === "saved")
         remoteWorkspaceBase.current = { workspaceId, revision: remoteWorkspaceRevision.current, data: stored };
       setSaveStatus(hydrationStatus);
       if (hydrationStatus === "saved") setPersistenceError("");
       else if (workspaceId) void queueWorkspaceSave(stored).catch(() => undefined);
+      return;
+    }
+    const workspaceId = remoteWorkspaceId.current;
+    if (workspaceId && saveStatus === "saved" && matchesSyncedWorkspace(stored, workspaceId, userStorageKey(stored.account))) {
+      workspaceSaveTimer.current = null;
       return;
     }
     setSaveStatus("saving");
@@ -6853,7 +7039,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
         ) {
           setSignedIn(false);
           setScreen("signin");
-        } else if (signedIn && remoteWorkspaceId.current) retryWorkspaceSync();
+        } else void refreshWorkspace();
         backgroundedAt.current = null;
         return;
       }
@@ -6946,67 +7132,65 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     setAssignmentSlotId(undefined);
     openNewDraft({ ...draft, sourcePlanId: source.id, version: source.version + 1 });
   };
-  const persistPlan = () => {
-    setSequenceHistory([]);
-    setSequenceNotice("");
-    const saved = { ...plan, status: "saved" as const };
-    setPlan(saved);
-    setDraftPlan((current) => current?.id === saved.id ? undefined : current);
-    setSavedPlans((current) => [
-      saved,
-      ...current.filter((item) => item.id !== saved.id),
-    ]);
-    if (saved.brief.scheduledDate && saved.brief.scheduledTime) {
-      const scheduledDate = saved.brief.scheduledDate;
-      const scheduledTime = saved.brief.scheduledTime;
-      const matching = schedule.find(
-        (slot) =>
-          slot.date === scheduledDate &&
-          slot.time === scheduledTime &&
-          slot.status !== "CANCELLED",
-      );
-      saveScheduledClass({
-        id:
-          matching?.id ??
-          `slot-${scheduledDate}-${scheduledTime.replace(":", "")}`,
-        date: scheduledDate,
-        time: scheduledTime,
-        level: planLevel(saved),
-        classType: classTypeForEquipment(saved.brief.equipment),
-        lesson: `${saved.brief.week} / ${saved.brief.day}`,
-        status: "READY",
-        planId: saved.id,
-      }, true);
-      setAssignmentSlotId(undefined);
-    }
-    setScreen("generated");
-  };
   const canUseBooking = (slot: ScheduledClass) =>
     !isFinishedClass(slot) && slot.status !== "IN PROGRESS" && bookingMatchesPlan(slot, plan) &&
     (slot.id === assignmentSlotId || !slot.planId || slot.planId === plan.id);
-  const savePlan = () => {
-    if (plan.brief.scheduledDate && plan.brief.scheduledTime) {
-      const proposed = {
-        date: plan.brief.scheduledDate,
-        time: plan.brief.scheduledTime,
-        classType: classTypeForEquipment(plan.brief.equipment),
+  const getPlanBooking = (currentSchedule: ScheduledClass[]): ScheduledClass | undefined => {
+    const { scheduledDate: date, scheduledTime: time } = plan.brief;
+    if (!date || !time) return undefined;
+    const classType = classTypeForEquipment(plan.brief.equipment);
+    const proposed = { date, time, classType };
+    const matching = currentSchedule.find((slot) => slot.status !== "CANCELLED" &&
+      slot.date === date && slot.time === time && canUseBooking(slot));
+    if (!isFutureScheduleSlot(proposed, new Date()) && (!matching || matching.id !== assignmentSlotId))
+      throw new Error("Choose a future class time, or choose Schedule Later.");
+    const conflict = currentSchedule.find((slot) => slot.status !== "CANCELLED" &&
+      slot.id !== matching?.id && scheduleSlotsOverlap(proposed, slot));
+    if (conflict)
+      throw new Error(`This class overlaps the ${conflict.time} class on ${classDateLabel(conflict.date, true)}.`);
+    return {
+      ...proposed,
+      id: matching?.id ?? `slot-${Crypto.randomUUID()}`,
+      level: planLevel(plan), lesson: `${plan.brief.week} / ${plan.brief.day}`,
+      status: "READY", planId: plan.id,
+    };
+  };
+  const persistPlan = () => {
+    const saved: ClassPlan = { ...plan, status: "saved" };
+    let booking: ScheduledClass | undefined;
+    void persistWorkspaceChange("Saving your plan…", (current) => {
+      if (current.hasActiveDraft && current.plan.id === plan.id && !sameWorkspaceValue(current.plan, plan))
+        throw new Error("This draft changed while syncing. Review it and try saving again.");
+      booking = getPlanBooking(current.schedule);
+      const keepDraft = current.hasActiveDraft && current.plan.id !== saved.id;
+      return {
+        ...current,
+        hasActiveDraft: keepDraft,
+        plan: keepDraft ? current.plan : saved,
+        savedPlans: [saved, ...current.savedPlans.filter((item) => item.id !== saved.id)],
+        schedule: booking ? upsertScheduleSlot(current.schedule, booking) : current.schedule,
       };
-      if (!isFutureScheduleSlot(proposed, new Date())) {
-        showAlert("Choose a future time", "Change the class date and time, or choose Schedule Later.");
-        return;
+    }, (next) => {
+      setSequenceHistory([]);
+      setSequenceNotice("");
+      setPlan(saved);
+      setDraftPlan(next.hasActiveDraft ? next.plan : undefined);
+      setSavedPlans(next.savedPlans);
+      setSchedule(next.schedule);
+      if (booking) {
+        setCalendarOfferId(booking.id);
+        setAssignmentSlotId(undefined);
       }
-      const conflict = schedule.find((slot) => {
-        if (slot.status === "CANCELLED" || !scheduleSlotsOverlap(proposed, slot)) return false;
-        const sameTime = slot.date === proposed.date && slot.time === proposed.time;
-        return !(sameTime && canUseBooking(slot));
-      });
-      if (conflict) {
-        showAlert(
-          "Class time unavailable",
-          `This class overlaps the ${conflict.time} class on ${classDateLabel(conflict.date, true)}.`,
-        );
-        return;
-      }
+      setScreen("generated");
+    }).catch((error) => showAlert("Could not save your plan",
+      error instanceof Error ? error.message : "Check this device’s storage and try again."));
+  };
+  const savePlan = () => {
+    try {
+      getPlanBooking(schedule);
+    } catch (error) {
+      showAlert("Class time unavailable", error instanceof Error ? error.message : "Choose another class time.");
+      return;
     }
     const report = classReadiness(plan, libraryMovements);
     if (!report.ready) {
@@ -7156,7 +7340,8 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     setPlan(selectedPlan);
     if (targetSlot) setHomeDate(targetSlot.date);
     setAssignmentSlotId(undefined);
-    select("home");
+    if (schedulePlanReturn === "schedule") setScreen("schedule");
+    else select("home");
   };
   const schedulePlanAt = ({ date, time }: { date: string; time: string }) => {
     if (plan.status !== "saved" || !classReadiness(plan, libraryMovements).ready)
@@ -7199,13 +7384,13 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
   };
   const openSessionDetails = (
     result: SessionResult,
-    returnScreen: "home" | "insights",
+    returnScreen: "home" | "insights" | "schedule",
   ) => {
     setSelectedSession(result);
     setSessionDetailsReturn(returnScreen);
     setScreen("sessionDetails");
   };
-  const reviewScheduledClass = (slot: ScheduledClass) => {
+  const reviewScheduledClass = (slot: ScheduledClass, returnScreen: "home" | "schedule" = "home") => {
     const result = sessionHistory.find(
       (session) => session.scheduledClassId === slot.id,
     );
@@ -7216,7 +7401,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
       );
       return;
     }
-    openSessionDetails(result, "home");
+    openSessionDetails(result, returnScreen);
   };
   const beginTeachingSession = (
     selectedPlan: ClassPlan,
@@ -7415,6 +7600,13 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     }
     setSelectedMovement(reviewed);
     setMovementToReview(undefined);
+    if (!libraryPlanPhase && (!previousMovement ||
+        classTypeForEquipment(previousMovement.equipment) !== classTypeForEquipment(movement.equipment))) {
+      setLibraryClassType(classTypeForEquipment(movement.equipment));
+      setLibraryQuery("");
+      setLibraryFilter("All");
+      libraryScrollOffset.current = 0;
+    }
     setLibraryNotice(`${movement.name} saved to the library.`);
     setScreen(reviewingFromEditor ? "editor" : libraryPlanPhase ? "details" : "library");
     setReviewingFromEditor(false);
@@ -7736,7 +7928,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
           : null);
         remoteWorkspaceHydrated.current = "error";
         setPersistenceError(remote.revision === cached.revision
-          ? "Your local edits were recovered. Cloud sync is pending."
+          ? "Your local edits were recovered and will sync automatically."
           : "Checking your edits against the latest online version.");
       } else {
         savePendingBrowserWorkspace(key);
@@ -7779,8 +7971,8 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
           // The workspace loader preserves invalid caches for recovery.
         }
       }
-      remoteWorkspaceHydrated.current = "error";
-      setPersistenceError("You're viewing this device's saved copy. Reconnect to sync changes.");
+      remoteWorkspaceHydrated.current = !cached.pending && remoteWorkspaceBase.current ? "saved" : "error";
+      if (cached.pending) setPersistenceError("Your offline edits will sync when your connection returns.");
     }
     await loadWorkspace(owner);
     setSignInNotice(undefined);
@@ -7836,15 +8028,8 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
         return;
       }
       if (event !== "SIGNED_OUT") return;
-      remoteWorkspaceId.current = null;
-      remoteWorkspaceRevision.current = 0;
-      remoteWorkspaceBase.current = null;
-      remoteWorkspaceHydrated.current = null;
-      lastRemoteSave.current = null;
-      setSyncReview(null);
-      setSyncReviewOpen(false);
+      clearActiveWorkspace();
       setSignInNotice(undefined);
-      setSignedIn(false);
       setScreen("welcome");
     });
     return () => {
@@ -7857,7 +8042,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     if (!supabaseConfigured || !client || Platform.OS === "web") return;
     let active = true;
     const openAuthLink = async (url?: string | null) => {
-      if (!active || !url) return;
+      if (!active || !url || !isNativeAuthCallback(url)) return;
       if (isExpiredAuthLink(url)) {
         showUnavailableAuthLink();
         return;
@@ -8211,22 +8396,26 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     }
   };
   const logout = async () => {
-    const stored = latestStoredData.current ?? storedData();
     try {
-      await queueWorkspaceSave(stored);
-      if (supabaseConfigured) {
-        const { error } = await requireSupabase().auth.signOut();
-        if (error) throw error;
-        remoteWorkspaceId.current = null;
-        remoteWorkspaceRevision.current = 0;
-      }
-      setSessionResult(null);
-      setSignedIn(false);
-      setScreen("welcome");
+      await persistWorkspaceChange("Signing out of this device…", (current) => current, async (saved, pending) => {
+        const workspaceId = remoteWorkspaceId.current;
+        const revision = remoteWorkspaceRevision.current;
+        if (supabaseConfigured) {
+          await signOutCurrentDevice();
+          if (workspaceId && !pending) {
+            try {
+              await clearWorkspaceCache(saved.account, { workspaceId, revision });
+            } catch {
+              showAlert("Signed out", "This device could not finish clearing its workspace cache.");
+            }
+          }
+        } else clearActiveWorkspace();
+        setScreen("welcome");
+      }, true);
     } catch {
       showAlert(
-        "Could not log out safely",
-        "Your latest changes are not saved yet. Please try again.",
+        "Could not sign out safely",
+        "Your workspace is still open on this device. Try again or export a backup from App Data & Reset.",
       );
     }
   };
@@ -8260,37 +8449,39 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
   };
   const restoreWorkspaceData = async (
     workspace: WorkspaceBackupData,
+    stagedImages: string[],
   ): Promise<StoredAppData> => {
-    const libraryMovements = await Promise.all(
-      workspace.libraryMovements.map(async (movement, index) => {
-        const { backupImage, ...restored } = movement;
-        if (!backupImage || !FileSystem.documentDirectory) return restored;
-        try {
-          const directory = `${FileSystem.documentDirectory}movement-images/`;
-          await FileSystem.makeDirectoryAsync(directory, { intermediates: true });
-          const safeName = safeBackupImageFileName(
-            backupImage.fileName,
-            movement.id,
-          );
-          const destination = `${directory}${Date.now()}-${index}-${safeName}`;
-          await FileSystem.writeAsStringAsync(destination, backupImage.base64, {
-            encoding: FileSystem.EncodingType.Base64,
-          });
-          return { ...restored, imageUri: destination };
-        } catch {
-          return restored;
-        }
-      }),
-    );
+    const libraryMovements: LibraryMovement[] = [];
+    const restoreId = Crypto.randomUUID();
+    for (const movement of workspace.libraryMovements) {
+      const { backupImage, ...restored } = movement;
+      if (backupImage && Platform.OS === "web") {
+        const extension = backupImage.fileName.split(".").pop()?.toLowerCase();
+        const type = extension && ["png", "webp", "gif"].includes(extension) ? extension : "jpeg";
+        restored.imageUri = `data:image/${type};base64,${backupImage.base64}`;
+      } else if (backupImage) {
+        if (!FileSystem.documentDirectory) throw new Error("Photo storage is unavailable.");
+        const directory = `${FileSystem.documentDirectory}movement-images/`;
+        await FileSystem.makeDirectoryAsync(directory, { intermediates: true });
+        const name = safeBackupImageFileName(backupImage.fileName, movement.id);
+        const destination = `${directory}${restoreId}-${stagedImages.length}-${name}`;
+        stagedImages.push(destination);
+        await FileSystem.writeAsStringAsync(destination, backupImage.base64, {
+          encoding: FileSystem.EncodingType.Base64,
+        });
+        restored.imageUri = destination;
+      }
+      libraryMovements.push(restored);
+    }
     return { ...workspace, libraryMovements };
   };
-  const exportWorkspaceBackup = async () => {
+  const exportWorkspaceBackup = async (previous?: StoredAppData) => {
     try {
       if (Platform.OS !== "web") {
         if (!FileSystem.cacheDirectory) throw new Error("Backup file storage is unavailable.");
         if (!(await Sharing.isAvailableAsync())) throw new Error("File sharing is unavailable on this device.");
       }
-      const workspace = await backupWorkspaceData(latestStoredData.current ?? storedData());
+      const workspace = await backupWorkspaceData(previous ?? latestStoredData.current ?? storedData());
       const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
       const name = `blush-bodies-backup-${timestamp}.json`;
       const contents = JSON.stringify(createWorkspaceBackupEnvelope(workspace), null, 2);
@@ -8320,6 +8511,15 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
       );
     }
   };
+  const exportPreRestoreBackup = async () => {
+    try {
+      const contents = await AsyncStorage.getItem(preRestoreBackupKey(account));
+      if (!contents) throw new Error("There is no previous restore backup on this device.");
+      await exportWorkspaceBackup(parseWorkspaceBackup<StoredAppData>(contents, account));
+    } catch (error) {
+      showAlert("Backup unavailable", error instanceof Error ? error.message : "The backup could not be opened.");
+    }
+  };
   const restoreWorkspaceBackup = async () => {
     try {
       const selection = await DocumentPicker.getDocumentAsync({
@@ -8343,35 +8543,27 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
         confirmText: "Restore backup",
         destructive: true,
         onConfirm: () => {
-          void (async () => {
-            const key = userStorageKey(account);
-            let previousWorkspace: string | null = null;
-            try {
-              await saveChain.current;
-              previousWorkspace = await AsyncStorage.getItem(key);
-              const restored = await restoreWorkspaceData(
-                workspace,
-              );
-              await AsyncStorage.setItem(
-                key,
-                JSON.stringify(restored),
-              );
-              savePendingBrowserWorkspace(key);
-              await loadWorkspace(account);
-              showAlert("Backup restored", "Your backup was opened on this device.", undefined, Check);
-            } catch {
-              if (previousWorkspace === null)
-                await AsyncStorage.removeItem(key).catch(() => undefined);
-              else
-                await AsyncStorage.setItem(key, previousWorkspace).catch(
-                  () => undefined,
-                );
-              showAlert(
-                "Restore unavailable",
-                "The backup could not be restored. Your current workspace was not changed.",
-              );
-            }
-          })();
+          const stagedImages: string[] = [];
+          void persistWorkspaceChange("Restoring your backup…", async (current) => {
+            const restored = normalizeWorkspace(await restoreWorkspaceData(workspace, stagedImages), current.account);
+            // Keep the original until the replacement has been validated and saved.
+            await AsyncStorage.setItem(preRestoreBackupKey(current.account),
+              JSON.stringify(createWorkspaceBackupEnvelope(current)));
+            setHasPreRestoreBackup(true);
+            return restored;
+          }, (restored) => {
+            dismissUndo();
+            setCalendarOfferId(undefined);
+            setSessionResult(null);
+            setSelectedSession(null);
+            setSequenceHistory([]);
+            setSequenceNotice("");
+            applyWorkspaceData(restored);
+            showAlert("Backup restored", "Your backup was saved on this device. You can export your previous workspace from App Data & Reset.", undefined, Check);
+          }).catch(() => {
+            void Promise.all(stagedImages.map(deleteOwnedMovementImage));
+            showAlert("Restore unavailable", "The backup could not be restored. Check this device’s storage and try again.");
+          });
         },
       });
     } catch (error) {
@@ -8386,6 +8578,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
   const clearActiveWorkspace = () => {
     if (workspaceSaveTimer.current) clearTimeout(workspaceSaveTimer.current);
     workspaceSaveTimer.current = null;
+    workspaceRefresh.current?.abort();
     latestStoredData.current = null;
     remoteWorkspaceId.current = null;
     remoteWorkspaceRevision.current = 0;
@@ -8394,6 +8587,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     lastRemoteSave.current = null;
     setSyncReview(null);
     setSyncReviewOpen(false);
+    dismissUndo();
     signInAttempts.delete(signInAttemptKey(account.role, account.email));
     setSignedIn(false);
     resetWorkspace({
@@ -8403,12 +8597,32 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     });
     setTab("home");
   };
+  const clearWorkspaceCache = async (
+    owner: Account,
+    confirmed?: { workspaceId: string; revision: number },
+  ) => {
+    const key = userStorageKey(owner);
+    const recoveryPrefix = `${WORKSPACE_RECOVERY_PREFIX}${owner.role}/${owner.email.toLowerCase()}/`;
+    const keys = await AsyncStorage.getAllKeys();
+    if (confirmed) {
+      // Another browser tab may have saved newer edits during sign-out.
+      const cached = readWorkspaceSync(await AsyncStorage.getItem(workspaceSyncKey(key)));
+      if (!cached || cached.pending || cached.workspaceId !== confirmed.workspaceId ||
+          cached.revision !== confirmed.revision || readPendingBrowserWorkspace(key) || remoteWorkspaceId.current) return;
+    }
+    savePendingBrowserWorkspace(key);
+    await AsyncStorage.multiRemove([
+      key,
+      workspaceSyncKey(key),
+      workspaceBaseKey(key),
+      legacyWalkthroughStorageKey(owner),
+      ...keys.filter((item) => item.startsWith(recoveryPrefix)),
+    ]);
+  };
   const deleteCloudAccount = async (): Promise<string | null> => {
     if (accountDeletionInProgress.current) return null;
     accountDeletionInProgress.current = true;
     try {
-      const key = userStorageKey(account);
-      const recoveryPrefix = `${WORKSPACE_RECOVERY_PREFIX}${account.role}/${account.email.toLowerCase()}/`;
       const pendingSave = workspaceSaveTimer.current;
       if (pendingSave) {
         clearTimeout(pendingSave);
@@ -8417,23 +8631,11 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
         if (latest) void queueWorkspaceSave(latest).catch(() => undefined);
       }
       await saveChain.current;
-      const client = requireSupabase();
       await deleteCurrentAccount();
       clearActiveWorkspace();
-      const clearCachedData = async () => {
-        const keys = await AsyncStorage.getAllKeys();
-        savePendingBrowserWorkspace(key);
-        await AsyncStorage.multiRemove([
-          key,
-          workspaceSyncKey(key),
-          workspaceBaseKey(key),
-          legacyWalkthroughStorageKey(account),
-          ...keys.filter((item) => item.startsWith(recoveryPrefix)),
-        ]);
-      };
       const cleanup = await Promise.allSettled([
-        clearCachedData(),
-        client.auth.signOut({ scope: "local" }),
+        clearWorkspaceCache(account),
+        signOutCurrentDevice(),
       ]);
       setSignInNotice({
         title: "Account deleted",
@@ -8450,19 +8652,22 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     }
   };
   const resetAppData = async () => {
+    if (localWorkspaceOperation.current || accountDeletionInProgress.current) return;
+    localWorkspaceOperation.current = true;
+    setWorkspaceOperationLabel("Clearing data on this device…");
     try {
       await saveChain.current;
       const key = userStorageKey(account);
-      if (readWorkspaceSync(await AsyncStorage.getItem(workspaceSyncKey(key)))?.pending) {
-        showAlert("Sync pending", "Your edits are still on this device. Sync or export a backup before clearing the cache.");
+      if (supabaseConfigured && (workspaceSaveTimer.current ||
+          readPendingBrowserWorkspace(key) || readWorkspaceSync(await AsyncStorage.getItem(workspaceSyncKey(key)))?.pending)) {
+        showAlert("Sync pending", "Sync your edits before clearing this device’s workspace cache.");
         return;
       }
-      await AsyncStorage.multiRemove([key, workspaceSyncKey(key), workspaceBaseKey(key), legacyWalkthroughStorageKey(account)]);
-      savePendingBrowserWorkspace(key);
       if (supabaseConfigured) {
-        const { error } = await requireSupabase().auth.signOut();
-        if (error) throw error;
+        await signOutCurrentDevice();
       } else {
+        if (workspaceSaveTimer.current) clearTimeout(workspaceSaveTimer.current);
+        workspaceSaveTimer.current = null;
         const credentials = await readCredentials();
         await writeCredentials(
           credentials.filter(
@@ -8471,13 +8676,17 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
           ),
         );
       }
+      await clearWorkspaceCache(account);
       clearActiveWorkspace();
       setScreen("welcome");
     } catch {
       showAlert(
-        "Account not deleted",
-        "Your account and local data could not be removed. Please try again.",
+        "Could not clear local data",
+        "Blush Bodies could not finish clearing this device’s local workspace. Please try again.",
       );
+    } finally {
+      localWorkspaceOperation.current = false;
+      setWorkspaceOperationLabel(undefined);
     }
   };
   const recentlyDeletedCount = pruneRecentlyDeleted(recentlyDeleted).length;
@@ -8522,6 +8731,15 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
   );
   const workspaceSyncNotice = (
     <>
+      {workspaceOperationLabel ? (
+        <Modal transparent animationType="fade" onRequestClose={() => undefined}>
+          <View style={[s.choiceBackdrop, s.confirmationBackdrop]}>
+            <View style={[s.confirmationCard, s.confirmationContent]} accessibilityViewIsModal>
+              <Text style={s.headerTitle} accessibilityLiveRegion="polite">{workspaceOperationLabel}</Text>
+            </View>
+          </View>
+        </Modal>
+      ) : null}
       {saveStatus === "error" && persistenceError ? (
         <View style={s.syncNotice} accessibilityLiveRegion="polite">
           <Text style={[s.sub, s.flex]}>{persistenceError}</Text>
@@ -8634,8 +8852,12 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     return (
       <RecoveryPasswordReset
         back={async () => {
-          await requireSupabase().auth.signOut({ scope: "local" });
-          setScreen("signin");
+          try {
+            await signOutCurrentDevice();
+            setScreen("signin");
+          } catch {
+            showAlert("Could not close password reset", "Try again to clear the recovery session on this device.");
+          }
         }}
         complete={updateRecoveredPassword}
       />
@@ -8765,6 +8987,14 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
           }}
           remove={removeScheduledClass}
           cancel={cancelScheduledClass}
+          openBooking={(slot) => {
+            if (isFinishedClass(slot)) reviewScheduledClass(slot, "schedule");
+            else if (slot.status === "NEEDS PLAN" || slot.status === "DRAFT") {
+              setAssignmentSlotId(slot.id);
+              setSchedulePlanReturn("schedule");
+              setScreen("assign");
+            } else startScheduledClass(slot);
+          }}
         />
         {pendingUndo ? (
           <UndoBanner
@@ -8838,6 +9068,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
           }
           back={() => setScreen("profile")}
           backup={exportWorkspaceBackup}
+          previousBackup={hasPreRestoreBackup ? exportPreRestoreBackup : undefined}
           restoreBackup={restoreWorkspaceBackup}
           reset={resetAppData}
           deleteAccount={supabaseConfigured ? deleteCloudAccount : undefined}
@@ -8933,6 +9164,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
             plan={plan}
             library={libraryMovements}
             schedule={schedule}
+            syncStatus={supabaseConfigured ? saveStatus : undefined}
             bookedClass={calendarOfferSlot?.planId === plan.id ? calendarOfferSlot : undefined}
             dismissBooking={() => setCalendarOfferId(undefined)}
             back={() => select("classes")}
@@ -9070,7 +9302,6 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
           <CustomMovement
             key={movementToReview?.id ?? "new"}
             initialMovement={movementToReview}
-            initialClassType={libraryPlanPhase ? classTypeForEquipment(plan.brief.equipment) : libraryClassType}
             initialPhase={libraryPlanPhase}
             back={() => {
               setScreen(reviewingFromEditor ? "editor" : movementToReview ? "details" : "library");
@@ -9681,6 +9912,8 @@ const s = StyleSheet.create({
     backgroundColor: "#F7F2F1",
     opacity: 0.64,
   },
+  scheduleCard: { flexDirection: "column", alignItems: "stretch", paddingVertical: 12 },
+  scheduleIconAction: { minWidth: 40, minHeight: 40, alignItems: "center", justifyContent: "center" },
   scheduleTools: {
     flexDirection: "row",
     alignItems: "center",
