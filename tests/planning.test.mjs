@@ -183,6 +183,48 @@ test("a legacy cache requires choices for different records when its original re
   assert.deepEqual(merged.data.schedule, [deviceBooking, onlineBooking]);
 });
 
+test("overlapping cross-device bookings keep the plan and offer the next safe start time", () => {
+  const date = "2026-12-15";
+  const now = new Date(2026, 11, 15, 10);
+  const saved = plan([], { id: "new-plan", status: "saved" });
+  const taken = { id: "online", date, time: "14:00", classType: "Reformer", status: "NEEDS PLAN" };
+  const requested = { id: "device", date, time: "14:15", status: "READY", planId: saved.id };
+  const base = backupWorkspace({ hasActiveDraft: false });
+  const online = { ...base, schedule: [taken] };
+  const device = { ...base, savedPlans: [saved], schedule: [requested] };
+  const review = mergeWorkspace(base, device, online, undefined, now);
+  const [conflict] = review.conflicts;
+  assert.equal(conflict.id, "booking-time:device");
+  assert.deepEqual(conflict.bookingTime, { occupied: taken, alternative: { date, time: "15:00" } });
+  assert.deepEqual(review.data.schedule, [taken]);
+  assert.deepEqual(review.data.savedPlans, [saved]);
+  const choice = new Map([[conflict.id, { side: "device", conflict }]]);
+  const rescheduled = mergeWorkspace(base, device, online, choice, now);
+  assert.deepEqual(rescheduled.conflicts, []);
+  assert.deepEqual(rescheduled.data.schedule, [taken, { ...requested, time: "15:00" }]);
+  const keepPlan = new Map([[conflict.id, { side: "online", conflict }]]);
+  const dropped = mergeWorkspace(base, device, online, keepPlan, now);
+  assert.deepEqual(dropped.conflicts, []);
+  assert.deepEqual(dropped.data.schedule, [taken]);
+  assert.deepEqual(dropped.data.savedPlans, [saved]);
+  const newer = { ...online, schedule: [taken, { ...taken, id: "newer", time: "15:00" }] };
+  assert.equal(mergeWorkspace(base, device, newer, choice, now).conflicts[0].bookingTime.alternative.time, "16:00");
+});
+
+test("keeping an original booking checks whether its old slot conflicts with another pending class", () => {
+  const date = "2026-12-15";
+  const now = new Date(2026, 11, 15, 10);
+  const original = { id: "original", date, time: "13:00", status: "NEEDS PLAN" };
+  const replacement = { ...original, id: "replacement" };
+  const taken = { ...original, id: "taken", time: "14:00" };
+  const base = backupWorkspace({ schedule: [original] });
+  const online = { ...base, schedule: [original, taken] };
+  const device = { ...base, schedule: [replacement, { ...original, time: "14:15" }] };
+  const review = mergeWorkspace(base, device, online, undefined, now);
+  assert.deepEqual(ids(review.conflicts), ["booking-time:original", "booking-time:replacement"]);
+  assert.deepEqual(review.data.schedule, [original, taken]);
+});
+
 test("keeping an edited movement also clears the competing deletion marker", () => {
   const source = libraryMovement("movement");
   const base = backupWorkspace({ libraryMovements: [source] });
@@ -1399,6 +1441,32 @@ test("every scheduled lesson varies the reviewed Mat template without repeats or
       }
       assert.equal(signatures.size, 20, `${level} ${energy}`);
     }
+  }
+});
+
+test("Beginner Mat weeks rotate the actual main movements while keeping 45-minute lessons", () => {
+  for (const energy of ["Calm", "Flowing", "Energising", "Strong"]) {
+    const exerciseSets = new Set();
+    let previous;
+    for (let week = 1; week <= 4; week++) {
+      for (let day = 1; day <= 5; day++) {
+        const generated = createCataloguePlan(
+          { ...plan().brief, level: "Beginner", energy, week: `Week ${week}`, day: `Day ${day}` },
+          additionalMovements, "beginner-mat-variety",
+        );
+        const signature = [...new Set(generated.movements.filter(move => move.phase === "Main").map(movementSourceId))].sort().join(",");
+        assert.notEqual(signature, previous);
+        assert.deepEqual(["Warm-up", "Main", "Cool-down"].map(phase => phaseTotal(generated, phase)), [300, 2100, 300]);
+        for (const move of generated.movements) {
+          const source = additionalMovements.find(item => item.id === movementSourceId(move));
+          assert.equal(source.reviewStatus, "reviewed");
+          assert.deepEqual(movementCompatibility(generated, source, move.phase), []);
+        }
+        exerciseSets.add(signature);
+        previous = signature;
+      }
+    }
+    assert(exerciseSets.size >= 12, `${energy} has only ${exerciseSets.size} distinct main exercise sets`);
   }
 });
 

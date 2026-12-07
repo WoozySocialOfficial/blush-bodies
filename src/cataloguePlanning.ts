@@ -10,13 +10,13 @@ const reviewedMovements = (library: LibraryMovement[]) =>
 
 const fillCataloguePhase = (
   plan: ClassPlan, library: LibraryMovement[],
-  target: { phase: Phase; seconds: number; round?: number },
+  target: { phase: Phase; seconds: number; round?: number; limit?: number },
   pick: (choices: LibraryMovement[]) => { movement: LibraryMovement; id: string },
 ) => {
-  const { phase, round } = target;
+  const { phase, round, limit } = target;
   let seconds = target.seconds;
   while (seconds > 0) {
-    const choices = suggestMovements(plan, library, phase, seconds, round).map(({ movement }) => movement);
+    const choices = suggestMovements(plan, library, phase, seconds, round, limit).map(({ movement }) => movement);
     if (!choices.length) break;
     const { movement, id } = pick(choices);
     plan = { ...plan, movements: insertMovement(plan, movement, phase, id, "both", round) };
@@ -30,7 +30,9 @@ export const createCataloguePlan = (
 ): ClassPlan => {
   let plan: ClassPlan = { id, version: 1, brief, status: "draft", sequenceMode: "auto", movements: [] };
   const classType = classTypeForEquipment(brief.equipment);
-  const starterReformer = classType === "Reformer" && planLevel(plan) === "Beginner";
+  const beginner = planLevel(plan) === "Beginner";
+  const beginnerMat = classType === "Mat" && beginner;
+  const starterReformer = classType === "Reformer" && beginner;
   const buildMainRounds = classType === "Reformer" && (starterReformer || splitReformerMain);
   const eligible = reviewedMovements(library);
   const energyOffset: Record<string, number> = {
@@ -51,15 +53,27 @@ export const createCataloguePlan = (
     const lessonOffset = Math.floor(lesson / 3 ** (count % 3)) % 3;
     return { movement: choices[(energyIndex + lessonOffset) % choices.length], id: `${id}-${++count}` };
   };
+  const pickBeginnerMain = (choices: LibraryMovement[]) => {
+    // Spread each lesson's picks through the whole eligible pool while keeping previews repeatable.
+    const seed = Math.imul(lesson + 1, 0x9e3779b1) ^ Math.imul(count + 1, 0x85ebca6b);
+    const energy = brief.energy === "Strong" ? 3 : energyOffset[brief.energy] ?? 0;
+    const index = ((seed >>> 0) + energy) % choices.length;
+    return { movement: choices[index], id: `${id}-${++count}` };
+  };
   for (const phase of phases) {
-    if (buildMainRounds && phase === "Main") {
+    if (beginnerMat && phase === "Main") {
+      // A shorter list leaves room to rotate the exercises. Phase fitting still gives Main 35 minutes.
+      const cards = lesson % 2 === 0 ? 11 : 10;
+      const seconds = cards * movementDurationSeconds(classType);
+      plan = fillCataloguePhase(plan, eligible, { phase, seconds, limit: Infinity }, pickBeginnerMain);
+    } else if (buildMainRounds && phase === "Main") {
       for (const round of reformerRounds)
         plan = fillCataloguePhase(plan, eligible, { phase, round, seconds: reformerRoundSeconds }, pick);
     } else {
-      if (starterReformer && phase === "Warm-up") {
-        // Reserve exercises that can also fill the main rounds until warm-up-only exercises are used.
-        const warmUpOnly = eligible.filter((move) => move.phases?.length === 1 && move.phases[0] === phase);
-        plan = fillCataloguePhase(plan, warmUpOnly, { phase, seconds: phaseRemaining(plan, phase) }, pick);
+      if (beginnerMat || (starterReformer && phase === "Warm-up")) {
+        // Prefer phase-specific exercises so the broader pool stays available for Main.
+        const phaseOnly = eligible.filter((move) => move.phases?.length === 1 && move.phases[0] === phase);
+        plan = fillCataloguePhase(plan, phaseOnly, { phase, seconds: phaseRemaining(plan, phase) }, pick);
       }
       plan = fillCataloguePhase(plan, eligible, { phase, seconds: phaseRemaining(plan, phase) }, pick);
     }

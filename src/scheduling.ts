@@ -3,7 +3,8 @@ import { classDurationMinutes, type ClassType } from "./planning.ts";
 const localDateKey = (date: Date) =>
   `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 
-type SchedulePoint = { date: string; time: string; status?: string; classType?: ClassType };
+export type SchedulePoint = { date: string; time: string; status?: string; classType?: ClassType };
+export type BookingTime = Pick<SchedulePoint, "date" | "time">;
 type ScheduleIdentity = { id: string };
 type ScheduleSlot = ScheduleIdentity & { date: string; time: string };
 type ScheduleAssignment = ScheduleIdentity & { status: string; planId?: string };
@@ -35,6 +36,13 @@ export const scheduleSlotsOverlap = (
     secondStart < firstStart + classDurationMinutes(first.classType) * 60_000
   );
 };
+
+export const bookingBlocksTime = (booking: SchedulePoint) => booking.status !== "CANCELLED";
+
+export const sameBookingTime = (booking: SchedulePoint, other?: SchedulePoint) =>
+  Boolean(other && booking.date === other.date && booking.time === other.time &&
+    (booking.classType ?? "Mat") === (other.classType ?? "Mat") &&
+    bookingBlocksTime(booking) === bookingBlocksTime(other));
 
 export const rescheduleSlot = <T extends SchedulePoint>(
   slot: T,
@@ -150,4 +158,22 @@ export const nextAvailableClassSlot = (
   const fallback = new Date(now);
   fallback.setDate(fallback.getDate() + 121);
   return { date: localDateKey(fallback), time: timeFromMinutes(openingMinutes) };
+};
+
+export const nextTimeAfterBookingConflict = (
+  requested: SchedulePoint, occupied: SchedulePoint[], now: Date,
+): BookingTime | undefined => {
+  const after = new Date(Math.max(now.getTime(), scheduleSlotStartsAt(requested).getTime()));
+  if (!Number.isFinite(after.getTime())) return undefined;
+  const lastBookableDate = new Date(now);
+  lastBookableDate.setDate(lastBookableDate.getDate() + 120);
+  const limit = localDateKey(lastBookableDate);
+  const day = new Date(after);
+  const blockers = occupied.filter(bookingBlocksTime);
+  for (let date = localDateKey(day); date <= limit; date = localDateKey(day)) {
+    const time = scheduleTimeOptions(date, after).find((time) =>
+      !blockers.some((other) => scheduleSlotsOverlap({ date, time, classType: requested.classType }, other)));
+    if (time) return { date, time };
+    day.setDate(day.getDate() + 1);
+  }
 };

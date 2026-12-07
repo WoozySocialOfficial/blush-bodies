@@ -445,7 +445,7 @@ export const sequenceWarnings = (movements: PlanMovement[]) => {
 };
 
 export const suggestMovements = (
-  plan: ClassPlan, library: LibraryMovement[], phase: Phase, timeLimit?: number, round?: number,
+  plan: ClassPlan, library: LibraryMovement[], phase: Phase, timeLimit?: number, round?: number, limit = 3,
 ) => {
   const splitMain = phase === "Main" && hasReformerRounds(plan);
   const remaining = timeLimit ?? (splitMain
@@ -498,7 +498,7 @@ export const suggestMovements = (
     .sort((a, b) => b.score - a.score);
   const completable = scored.filter((item) => item.completesPhase);
   return (completable.length ? completable : scored)
-    .slice(0, 3);
+    .slice(0, limit);
 };
 
 export type ReadinessReport = { errors: string[]; warnings: string[]; ready: boolean };

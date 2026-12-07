@@ -1135,6 +1135,7 @@ function WorkspaceReviewDialog({
   backup: () => void;
 }) {
   const [choices, setChoices] = useState<WorkspaceChoices>(() => new Map());
+  const bookingReview = review.conflicts.every((item) => item.bookingTime);
   const selectedSide = (conflict: WorkspaceConflict) => {
     const choice = choices.get(conflict.id);
     if (choice && sameWorkspaceValue(choice.conflict, conflict)) return choice.side;
@@ -1144,9 +1145,37 @@ function WorkspaceReviewDialog({
       <View style={[s.choiceBackdrop, s.confirmationBackdrop]}>
         <ScrollView style={[s.confirmationCard, s.syncReviewCard]} contentContainerStyle={s.confirmationContent}
           accessibilityViewIsModal onAccessibilityEscape={close}>
-          <Text accessibilityRole="header" style={s.headerTitle}>Review workspace changes</Text>
-          <Text style={s.confirmationCopy}>Choose which version to keep for each item below. Other changes will be combined automatically.</Text>
+          <Text accessibilityRole="header" style={s.headerTitle}>{bookingReview ? "Class time taken" : "Review workspace changes"}</Text>
+          <Text style={s.confirmationCopy}>{bookingReview
+            ? "Another booking already uses that time. Choose a time for your class or leave the schedule as it is."
+            : "Choose which version to keep for each item below. Other changes will be combined automatically."}</Text>
           {review.conflicts.map((conflict) => {
+            const select = (side: "device" | "online") =>
+              setChoices((current) => new Map(current).set(conflict.id, { side, conflict }));
+            if (conflict.bookingTime) {
+              const requested = conflict.device as ScheduledClass;
+              const original = conflict.online as ScheduledClass | undefined;
+              const { alternative, occupied } = conflict.bookingTime;
+              const keepOriginal = original && original.status !== "CANCELLED";
+              const alternativeTime = alternative && `${classDateLabel(alternative.date, true)} at ${alternative.time}`;
+              const keepLabel = keepOriginal ? "Keep original time" : requested.planId ? "Keep plan for later" : "Leave unbooked";
+              return (
+                <View key={conflict.id} style={s.stack}>
+                  <Text style={s.moveTitle}>{scheduledClassLabel(requested)} at {requested.time}</Text>
+                  <Text style={s.sub}>
+                    {classDateLabel(occupied.date, true)} at {occupied.time} is already booked for {scheduledClassLabel(occupied as ScheduledClass)}.
+                  </Text>
+                  {alternativeTime ? (
+                    <WorkspaceVersion label={`Use ${alternativeTime}`} version={{ title: "Next available time", summary: alternativeTime }}
+                      selected={selectedSide(conflict) === "device"} onSelect={() => select("device")} />
+                  ) : null}
+                  <WorkspaceVersion label={keepLabel} version={{
+                    title: keepLabel,
+                    summary: keepOriginal ? `${classDateLabel(original.date, true)} at ${original.time}` : undefined,
+                  }} selected={selectedSide(conflict) === "online"} onSelect={() => select("online")} />
+                </View>
+              );
+            }
             const labels: Record<WorkspaceConflict["section"], string> = {
               class: "Scheduled class", plan: "Saved plan", draft: "Class draft", movement: "Library movement",
               session: "Session history", teaching: "Active teaching session", deleted: "Recently deleted",
@@ -1159,12 +1188,13 @@ function WorkspaceReviewDialog({
                   <WorkspaceVersion key={side} label={side === "device" ? "Keep this device" : "Keep online"}
                     version={describeSyncVersion(conflict, conflict[side], side === "device" ? device : review.online)}
                     selected={selectedSide(conflict) === side}
-                    onSelect={() => setChoices((current) => new Map(current).set(conflict.id, { side, conflict }))} />
+                    onSelect={() => select(side)} />
                 ))}
               </View>
             );
           })}
-          <Main label={busy ? "Syncing..." : "Sync changes"} disabled={busy || review.conflicts.some((item) => !selectedSide(item))}
+          <Main label={busy ? "Syncing..." : bookingReview ? "Save booking choice" : "Sync changes"}
+            disabled={busy || review.conflicts.some((item) => !selectedSide(item))}
             onPress={() => apply(choices)} />
           <Outline label="Export backup" onPress={backup} />
           <Outline label="Review later" onPress={close} />
@@ -3176,6 +3206,7 @@ function Generated({
   schedule,
   syncStatus,
   bookedClass,
+  bookingPending,
   dismissBooking,
   viewSchedule,
   back,
@@ -3190,6 +3221,7 @@ function Generated({
   schedule: ScheduledClass[];
   syncStatus?: "saved" | "saving" | "error";
   bookedClass?: ScheduledClass;
+  bookingPending?: boolean;
   dismissBooking: () => void;
   viewSchedule: () => void;
   back: () => void;
@@ -3236,6 +3268,10 @@ function Generated({
         </Text>
         {bookedClass ? (
           <ClassCalendarOffer slot={bookedClass} dismiss={dismissBooking} embedded />
+        ) : bookingPending ? (
+          <Text style={s.sub} accessibilityLiveRegion="polite">
+            {syncStatus === "error" ? "Booking pending. Your plan is saved on this device." : "Checking the class time…"}
+          </Text>
         ) : saved && (nextClass || valid) ? (
           <Text style={s.sub}>
             {nextClass ? scheduledClassMessage(nextClass) : "Plan saved. Ready to schedule."}
@@ -6808,10 +6844,18 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     void AsyncStorage.removeItem(LEGACY_STORAGE_KEY).catch(() => undefined);
   }, []);
   const saveScheduledClass = (slot: ScheduledClass) => {
+    if (slot.status !== "CANCELLED" && schedule.some((other) =>
+      other.id !== slot.id && other.status !== "CANCELLED" && scheduleSlotsOverlap(slot, other))) {
+      showAlert("Class time unavailable", "Choose a time that leaves room for this class.");
+      return;
+    }
     setSchedule((current) => upsertScheduleSlot(current, slot));
     if (!schedule.some((current) => current.id === slot.id) &&
         slot.status !== "CANCELLED" && !isFinishedClass(slot) &&
-        isFutureScheduleSlot(slot, new Date())) setCalendarOfferId(slot.id);
+        isFutureScheduleSlot(slot, new Date())) {
+      if (supabaseConfigured) setSaveStatus("saving");
+      setCalendarOfferId(slot.id);
+    }
   };
   const removeScheduledClass = (id: string) => {
     setSchedule((current) => removeScheduleSlot(current, id));
@@ -6936,8 +6980,11 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
           await writeCache(local, revision, true);
           if (remoteWorkspaceId.current === workspaceId) {
             setSyncReview({ revision: onlineRevision, online, conflicts: result.conflicts });
-            setPersistenceError(base ? "Some changes overlap. Review both versions to finish syncing."
-              : "This device has older unsynced edits. Review the differences to finish syncing.");
+            const timeTaken = result.conflicts.some((item) => item.bookingTime);
+            if (timeTaken) setSyncReviewOpen(true);
+            setPersistenceError(timeTaken ? "That class time is taken. Review the next available time."
+              : base ? "Some changes overlap. Review both versions to finish syncing."
+                : "This device has older unsynced edits. Review the differences to finish syncing.");
           }
           throw new Error("Workspace review is needed.");
         }
@@ -8828,7 +8875,8 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
   const calendarOfferSlot = calendarOfferId ? schedule.find((slot) =>
     slot.id === calendarOfferId && slot.status !== "CANCELLED" && slot.status !== "IN PROGRESS" &&
     !isFinishedClass(slot) && isFutureScheduleSlot(slot, new Date())) : undefined;
-  const calendarOffer = calendarOfferSlot
+  const bookingPending = Boolean(calendarOfferSlot && supabaseConfigured && saveStatus !== "saved");
+  const calendarOffer = calendarOfferSlot && !bookingPending
     ? <ClassCalendarOffer slot={calendarOfferSlot} dismiss={() => setCalendarOfferId(undefined)} />
     : null;
   const libraryPlanRound = libraryPlanPhase === "Main" && hasReformerRounds(plan) ? roundFromFilter(editorPhase) : undefined;
@@ -9292,7 +9340,8 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
             library={libraryMovements}
             schedule={schedule}
             syncStatus={supabaseConfigured ? saveStatus : undefined}
-            bookedClass={calendarOfferSlot?.planId === plan.id ? calendarOfferSlot : undefined}
+            bookedClass={!bookingPending && calendarOfferSlot?.planId === plan.id ? calendarOfferSlot : undefined}
+            bookingPending={bookingPending && calendarOfferSlot?.planId === plan.id}
             dismissBooking={() => setCalendarOfferId(undefined)}
             viewSchedule={() => {
               setCalendarOfferId(undefined);

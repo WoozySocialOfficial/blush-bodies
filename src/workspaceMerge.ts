@@ -1,7 +1,11 @@
 import type { ClassPlan, LibraryMovement } from "./planning.ts";
+import {
+  bookingBlocksTime, nextTimeAfterBookingConflict, sameBookingTime, scheduleSlotsOverlap, upsertScheduleSlot,
+  type BookingTime, type SchedulePoint,
+} from "./scheduling.ts";
 
 type Identified = { id: string };
-type Booking = Identified & { planId?: string; status: string };
+type Booking = Identified & SchedulePoint & { planId?: string; status: string };
 type DeletedItem = Identified & { kind: "movement" | "draft" | "plan"; movement?: Identified; plan?: Identified };
 type WorkspaceContents = {
   plan: ClassPlan;
@@ -23,6 +27,7 @@ export type WorkspaceConflict = {
   itemId: string;
   device: unknown;
   online: unknown;
+  bookingTime?: { occupied: Booking; alternative?: BookingTime };
 };
 
 export type WorkspaceChoices = ReadonlyMap<string, {
@@ -46,7 +51,7 @@ export const sameWorkspaceValue = (first: unknown, second: unknown): boolean => 
 };
 
 export const mergeWorkspace = <T extends WorkspaceContents>(
-  base: T | undefined, device: T, online: T, choices?: WorkspaceChoices,
+  base: T | undefined, device: T, online: T, choices?: WorkspaceChoices, now = new Date(),
 ): { data: T; conflicts: WorkspaceConflict[] } => {
   const conflicts: WorkspaceConflict[] = [];
   const choose = <V,>(
@@ -99,9 +104,34 @@ export const mergeWorkspace = <T extends WorkspaceContents>(
   const recentlyDeleted = mergeRecords("deleted", base?.recentlyDeleted, device.recentlyDeleted, online.recentlyDeleted, id)
     .filter((item) => item.kind === "movement" ? !movementIds.has(item.movement?.id ?? "")
       : item.kind === "draft" ? item.plan?.id !== draft?.id : !planIds.has(item.plan?.id ?? ""));
-  const schedule = mergeRecords("class", base?.schedule, device.schedule, online.schedule, id)
+  let schedule = mergeRecords("class", base?.schedule, device.schedule, online.schedule, id)
     .map((slot) => slot.planId && slot.status === "READY" && !planIds.has(slot.planId) && slot.planId !== draft?.id
       ? { ...slot, planId: undefined, status: "NEEDS PLAN" } : slot);
+  // A new booking can conflict with a different ID after both devices save independently.
+  // Keep the confirmed schedule in place until the proposed change has a usable time.
+  const onlineBookings = new Map(online.schedule.map((slot) => [slot.id, slot]));
+  for (;;) {
+    const slot = schedule.find((candidate) => bookingBlocksTime(candidate) &&
+      !sameBookingTime(candidate, onlineBookings.get(candidate.id)) &&
+      !conflicts.some(({ id }) => id === `class:${candidate.id}`) &&
+      schedule.some((other) => other.id !== candidate.id && bookingBlocksTime(other) && scheduleSlotsOverlap(candidate, other)));
+    if (!slot) break;
+    const original = onlineBookings.get(slot.id);
+    const others = schedule.filter((other) => other.id !== slot.id && bookingBlocksTime(other));
+    const occupied = others.find((other) => scheduleSlotsOverlap(slot, other))!;
+    const alternative = nextTimeAfterBookingConflict(slot, others, now);
+    const conflict: WorkspaceConflict = {
+      id: `booking-time:${slot.id}`, section: "class", itemId: slot.id,
+      device: slot, online: original, bookingTime: { occupied, alternative },
+    };
+    const choice = choices?.get(conflict.id);
+    const confirmed = choice && sameWorkspaceValue(choice.conflict, conflict);
+    if (!confirmed || (choice.side === "device" && !alternative)) conflicts.push(conflict);
+    schedule = schedule.filter((other) => other.id !== slot.id);
+    if (confirmed && choice.side === "device" && alternative)
+      schedule = upsertScheduleSlot(schedule, { ...slot, ...alternative });
+    else if (original) schedule = upsertScheduleSlot(schedule, original);
+  }
   const instructorPreferences = Object.fromEntries(Object.entries(device.instructorPreferences).map(([key, local]) =>
     [key, choose("preference", key, base?.instructorPreferences[key], local, online.instructorPreferences[key] ?? local)]));
   return {
