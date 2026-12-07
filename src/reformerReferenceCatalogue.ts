@@ -14,6 +14,7 @@ type ReferenceExercise = {
   cue: string;
   position?: string;
   level?: ClassLevel;
+  phases?: Phase[];
   sideMode?: LibraryMovement["sideMode"];
   reviewNote?: string;
 };
@@ -22,7 +23,7 @@ type ReferenceSeries = {
   name: string;
   position: string;
   level: ClassLevel;
-  phase: Phase;
+  phase: Phase | Phase[];
   box?: boolean;
   exercises: ReferenceExercise[];
 };
@@ -32,7 +33,7 @@ const referenceSeries: ReferenceSeries[] = [
     name: "Footwork",
     position: "Supine",
     level: "Beginner",
-    phase: "Warm-up",
+    phase: ["Warm-up", "Main"],
     exercises: [
       {
         page: 20, name: "Footbar Heel Raises",
@@ -51,7 +52,7 @@ const referenceSeries: ReferenceSeries[] = [
         cue: "Press through the supported heel while the other thigh stays in tabletop. Keep both sides of the pelvis level.",
       },
       {
-        page: 25, name: "Single-Leg Footbar Weave", level: "Intermediate", sideMode: "paired",
+        page: 25, name: "Single-Leg Footbar Weave", level: "Intermediate", sideMode: "paired", phases: ["Warm-up"],
         cue: "Keep the working heel supported on the footbar. As the carriage comes in, guide the free leg over the bar with enough room to clear it.",
         reviewNote: "This version combines the supported heel from the setup with the manual’s over-bar variation.",
       },
@@ -108,8 +109,8 @@ const referenceSeries: ReferenceSeries[] = [
         cue: "Draw both elbows out and back while the torso stays tall. Keep the shoulders low as the arms reach forward again.",
       },
       {
-        page: 49, name: "Long-Sit Bow and Arrow", level: "Intermediate", sideMode: "paired",
-        cue: "Keep one arm reaching as the other elbow draws back. Let the ribcage follow the pulling arm while the hips stay still.",
+        page: 49, name: "Long-Sit Bow and Arrow", sideMode: "paired",
+        cue: "Sit tall with your chest facing the pulleys. Keep one arm reaching as the other elbow draws back, then return slowly.",
       },
       {
         page: 51, name: "Long-Sit Strap Rollback",
@@ -136,8 +137,8 @@ const referenceSeries: ReferenceSeries[] = [
         cue: "From tall kneeling, lift both arms forward to shoulder level. Lower the handles without leaning or lifting the ribs.",
       },
       {
-        page: 36, name: "Low-Kneeling Incline Press",
-        cue: "Press the handles forward from bent elbows. Keep the shoulders easy and return both handles together.",
+        page: 36, name: "Low-Kneeling Incline Press", level: "Beginner",
+        cue: "Keep the hips low in the kneel as the handles press forward. Bring both elbows back with control.",
       },
       {
         page: 37, name: "Overhead Kneeling Triceps Extension",
@@ -251,7 +252,7 @@ const referenceSeries: ReferenceSeries[] = [
     phase: "Main",
     exercises: [
       {
-        page: 74, name: "Hundred Prep with Chest Lift",
+        page: 74, name: "Hundred Prep with Chest Lift", level: "Beginner",
         cue: "Press the handles toward the hips as the chest curls up. Lower the head and return the arms together.",
       },
       {
@@ -263,15 +264,15 @@ const referenceSeries: ReferenceSeries[] = [
         cue: "Hold a steady chest lift over tabletop legs. Pulse the arms in a small range while keeping tension even through both straps.",
       },
       {
-        page: 77, name: "Supine Strap Arm Circles",
-        cue: "Guide both handles in a wide, even arc. Keep the ribs settled as the arms move around the body.",
+        page: 77, name: "Supine Strap Arm Circles", level: "Beginner",
+        cue: "Guide both handles in even arcs within a comfortable shoulder range. Keep the ribs quiet as the arms circle.",
       },
       {
-        page: 78, name: "Supine Triceps Extension",
+        page: 78, name: "Supine Triceps Extension", level: "Beginner",
         cue: "Let only the elbows bend and straighten. Keep the upper arms hovering in the same place beside the torso.",
       },
       {
-        page: 79, name: "Supine Strap Lateral Raise",
+        page: 79, name: "Supine Strap Lateral Raise", level: "Beginner",
         cue: "Open both straight arms out to the sides, then bring them back along a level path. Keep the shoulders relaxed.",
       },
       {
@@ -349,11 +350,11 @@ const referenceSeries: ReferenceSeries[] = [
         cue: "Press the strapped top foot away by straightening the knee and hip. Bend back in without letting the waist sink.",
       },
       {
-        page: 95, name: "Side-Lying Straight-Leg Strap Sweep", sideMode: "paired",
-        cue: "Sweep the long top leg forward and back in the same plane. Let the hip move while the pelvis stays still.",
+        page: 95, name: "Side-Lying Straight-Leg Strap Sweep", level: "Beginner", sideMode: "paired",
+        cue: "Sweep the long top leg a short distance forward and back. Keep both hips stacked and the strap under control.",
       },
       {
-        page: 96, name: "Side-Lying Strap Clam", sideMode: "paired",
+        page: 96, name: "Side-Lying Strap Clam", level: "Beginner", sideMode: "paired",
         cue: "Keep the heels together as the top knee opens. Stop the opening before the hips roll backward.",
       },
       {
@@ -663,7 +664,7 @@ export const reformerReferenceMovements: LibraryMovement[] = referenceSeries.fla
     level: exercise.level ?? level,
     equipment: box ? "Reformer, Reformer Box" : "Reformer",
     duration: movementDurationSeconds("Reformer"),
-    phases: [phase],
+    phases: exercise.phases ?? (Array.isArray(phase) ? phase : [phase]),
     cues: [exercise.cue],
     formCheck: reformerReferenceFormChecks[exercise.page],
     sideMode: exercise.sideMode ?? "together",

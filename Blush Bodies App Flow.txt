@@ -1,0 +1,151 @@
+BLUSH BODIES PLANNER
+App flow and UX review brief
+December 7, 2026
+
+Blush Bodies Planner is a Pilates instructor's workspace for planning, scheduling, and teaching classes. The main user is a busy studio instructor who wants a ready-to-teach class in a few taps. The app runs on the web and has iOS and Android builds. Review the flows for a phone first and check that they still make sense on a laptop.
+
+This brief covers the version with distinct Beginner Reformer rounds and the shorter plan-to-booking flow.
+
+
+1. WHOLE APP AT A GLANCE
+
+The diagrams use Mermaid. To render one in a Mermaid editor, copy from "flowchart" through the last line of that diagram. To get a UX review from another AI, paste this whole brief, including the review prompt at the end.
+
+----- Diagram 1. Navigation and the class journey -----
+
+flowchart TD
+    Welcome["Welcome"] --> Entry{"Get Started or Log In"}
+    Entry -->|Get Started| SignUp["Create account"]
+    SignUp --> Verify["Verify email"]
+    Verify --> SignIn["Sign in"]
+    Entry -->|Log In| SignIn
+    SignIn <-->|Recovery| Reset["Request reset • Open email link • Set password"]
+    SignIn --> Home["Home • Today's classes"]
+    Home -->|Plan Class| Create["Choose Mat or Reformer and level"]
+    Home -->|My Schedule| Schedule["Book, assign, reschedule, or cancel"]
+    Home -->|Classes tab| Plans["Continue a draft or open Plan Details"]
+    Home -->|Library tab| Library["Browse, favourite, or create movements"]
+    Home -->|Insights tab| Insights["Teaching activity and session history"]
+    Home -->|Profile tab| Profile["Preferences, account, data, support"]
+    Create --> Sequence["Review or build the sequence"]
+    Plans --> Sequence
+    Library <-->|Choose a movement| Sequence
+    Sequence --> Saved["Saved class plan"]
+    Saved -->|Schedule class| Schedule
+    Saved -->|Practise| Practice["Practice session • Done"]
+    Schedule -->|Start ready booking| Teach["Teach class"]
+    Teach --> Summary["Class complete or ended early"]
+    Summary --> Insights
+
+
+2. FIRST USE AND ACCOUNT RECOVERY
+
+- Welcome has Get Started and Log In. Get Started asks for full name, email, password, and confirmation. If email verification is required, the instructor sees a prompt on sign-in, opens the verification link, and signs in. Resend verification is available when the app shows the verification prompt.
+- Sign In opens the instructor's workspace. A returning signed-in user can go straight to Home while their session remains valid.
+- Forgot password asks for the account email. The confirmation says a link is sent if the address belongs to an account. From there the instructor can go back, try another email, or create an account. A valid emailed link opens the new password form. An expired or invalid link leads back to sign-in with guidance for getting a fresh link.
+- The standard signed-in flow opens Home. Test builds can have a separate demo workspace.
+
+
+3. HOME AND CLASS PLANNING
+
+- Home shows the selected day, the number of scheduled classes and classes ready to teach, and the next five days. It offers Plan Class, My Schedule, and a resume card if a teaching session is in progress. A scheduled card can lead to continuing its draft, assigning a plan, starting or resuming the class, or reviewing a completed session.
+- Plan Class opens setup. Pick Mat or Reformer, then Beginner, Intermediate, or Advanced. Additional settings cover equipment, the lesson week and day, class energy, and Auto-generate or From scratch. When opened from a booking, the planner carries over the booking's class type, level, lesson, and time.
+- Auto-generate chooses reviewed movements for the selected class type, level, equipment, and phase. A complete result opens the plan review. A partial result opens the sequence editor so the instructor can see what is missing. From scratch opens an empty sequence to build by hand.
+- Class Sequence shows All, Warm-up, Main, and Cool-down with totals. The instructor can add compatible movements, drag to reorder within the section, choose Auto order or Manual order, edit an individual card's cue, replace or remove a movement, and undo a sequence change. The editor shows readiness issues and timing gaps. Relevant warnings can require a save confirmation.
+- Mat lasts 45 minutes, with a 5-minute warm-up, 35-minute main, and 5-minute cool-down. Mat cards start with a standard time and can be fitted to the phase. Reformer lasts 50 minutes, with a 5-minute warm-up, 40-minute main, and 5-minute cool-down. Each Reformer card lasts 60 seconds. A separately taught left and right side uses two cards.
+- In Beginner Reformer, Main has two 20-minute rounds with different exercise cards. Older saved versions with repeats have a Build different rounds action in Plan Details. It creates a new draft and keeps the original saved plan and booking available.
+- The app keeps one active draft. Starting another draft can prompt the instructor to keep the existing draft or move it to Recently Deleted. Classes opens the Plans list, where Continue Plan goes back to the draft. Saved plans open Plan Details with Review sequence, Rename, Duplicate as draft, Schedule class, Practise Class, and Delete.
+- A ready draft offers Save Plan for later and Save & Schedule directly on Class Plan. Save & Schedule opens the date and time picker when a time is needed. If a booking time is already attached, Save Plan Only saves the plan for reuse and leaves the booking available. Editing a saved sequence creates a draft version, and a new saved version can be assigned to an existing booking.
+
+----- Diagram 2. Plan first or book first -----
+
+flowchart TD
+    Home["Home"] --> PlanRoute["Plan Class"]
+    Home --> BookRoute["My Schedule • Add Class"]
+    PlanRoute --> Setup["Class type, level, and optional settings"]
+    Setup -->|Auto-generate| Generated["Generated draft"]
+    Setup -->|From scratch| Editor["Class Sequence"]
+    Generated --> Editor
+    Editor --> Check{"Ready to save?"}
+    Check -->|Fixes needed| Editor
+    Check -->|Yes| SaveChoice{"Save now or schedule too?"}
+    SaveChoice -->|Save Plan| SavedPlan["Saved plan • Available to reuse"]
+    SaveChoice -->|Save and Schedule| ReadyBooking["Ready booking"]
+    BookRoute --> Date["Date, start time, type, level, lesson"]
+    Date --> PlanNeeded["Booking • Needs plan"]
+    PlanNeeded -->|Pick matching plan| ReadyBooking
+    PlanNeeded -->|Create a plan| Setup
+    SavedPlan -->|Schedule or assign| ReadyBooking
+    SavedPlan -->|Practise| Rehearsal["Practice session"]
+    ReadyBooking --> Calendar["Booking confirmation • Add to Calendar"]
+    ReadyBooking --> Start["Start class from Home or My Schedule"]
+
+
+4. SCHEDULING AND CALENDAR
+
+- The instructor can book a slot from My Schedule before choosing a plan. The form takes a date, an available start time, class type, level, and lesson. End time follows the class type. A booking without a matching saved plan is marked Needs plan. Assign offers matching ready plans or a path to Create Plan.
+- For a prepared plan, the instructor can schedule a new time or assign it to a compatible existing booking. Replacing an assigned plan asks for confirmation. A booking and its plan are separate records, so cancelling a booking keeps the saved plan.
+- My Schedule has Today & upcoming, Completed, Needs plan, Drafts, and Cancelled filters. Eligible bookings can be rescheduled or cancelled. A cancelled booking can be deleted from the schedule.
+- A booking confirmation shows the date and time and offers Add to Calendar. The confirmation on Class Plan also offers View Schedule to open the booking list. Calendar is optional. On phones the app can hand off to the device calendar when available. Web offers Google Calendar or a calendar event download. The instructor still starts the class in Blush Bodies when ready.
+
+
+5. TEACHING AND FOLLOW-UP
+
+----- Diagram 3. Teaching states -----
+
+flowchart TD
+    Ready["Ready booking"] --> Start["Start class"]
+    Saved["Saved ready plan"] -->|Practise Class| Practice["Practice"]
+    Start --> Active["Teaching • Movement left and Class left"]
+    Practice --> Active
+    Active <-->|Pause or resume| Paused["Paused"]
+    Active -->|Pause and leave| HomeResume["Home • Resume class"]
+    HomeResume --> Paused
+    Active -->|Finish or End Class| FinishChoice{"How did the session end?"}
+    FinishChoice -->|Complete or End Early| Summary["Session summary"]
+    FinishChoice -->|Keep teaching| Active
+    Summary -->|Save Summary| History["Home and recorded session history"]
+    Summary -->|Practice Done| Home["Home"]
+    History -->|Review| Details["Session details"]
+
+- Tap Start on the matching ready booking. Starting before the booked time requires confirmation. If there is already a session in progress, the app offers to resume it before starting another.
+- The live teaching screen shows the phase or Reformer round, current exercise, position, participant side, demonstration image, cue in Guided mode, and Up Next preview. The instructor sees both movement and class time remaining. Cards advance as their time expires while the timer runs. Previous, Next, Pause, Resume, and End Class are available.
+- Leaving the teaching screen pauses it and keeps the current position. Home offers Resume. The last card can still have time left, so Finish or End Class can ask whether to complete the class, end early, or keep teaching.
+- The summary shows exercises completed, planned and actual time, and the completion outcome. A delivered class becomes Completed or Ended early, appears in history, and can have optional teaching notes. Save Summary returns Home. Practice shows its own result and Done returns Home, without recording a delivered class or changing a booking.
+- Insights reports recorded teaching activity for 7 days, 30 days, or all time. The instructor can review completed or early sessions and open their session details.
+
+
+6. MOVEMENT LIBRARY
+
+- Open Library and choose Mat or Reformer. Search by movement or use filters and favourites. Open Movement Details for the demonstration, teaching cue, form check, equipment, and reference when available.
+- From Class Sequence, Add to warm-up, main, or cool-down opens the library in context. It shows compatible movements for that class and phase. Pick the exercise and sides when applicable, then add it and return to the sequence.
+- Add Movement asks the instructor to choose Mat or Reformer explicitly, then set a name, position, level, optional equipment, sides, phases, and a teaching cue. A photo and form check can be added. Reformer duration is fixed. Save to Library makes the card available to use. The review flow uses Approve Movement where needed.
+- Plans, drafts, and movements can go to Recently Deleted for up to 30 days. Restore and permanent removal are separate actions. Existing saved class cards keep their copy of a deleted library movement.
+
+
+7. PROFILE, OFFLINE USE, AND RECOVERY
+
+- Profile links to My Schedule, Programs & Templates, Movement Library, Change Password, App Data & Reset, Help & Support, and Privacy Policy. The instructor can edit profile details and choose Guided or Minimal teaching, vibration cues, an optional movement countdown sound, and the final class sound.
+- When a signed-in device has loaded the workspace, it can keep working from its saved copy offline. Changes remain on the device and sync on reconnect. The installed app can use the cached workspace while the session permits access. The Railway website needs internet to open or reload.
+- While the app is active, it checks for updates and retries pending sync automatically. Independent changes can merge. When two devices change the same item in incompatible ways, Review changes shows the device and online versions so the instructor can choose. Incoming changes pause during live teaching or sequence editing.
+- Log Out signs out the current device. The app clears the synced workspace cache and local recovery copies when it can confirm the data has synced. If edits are waiting to sync, it keeps them for the next sign-in.
+- App Data & Reset supports exporting a workspace backup, validating and previewing a restore, and recovering the copy from before the last restore when available. It also offers a local cache reset and a separate permanent account deletion that requires confirmation.
+
+
+8. KNOWN FRICTION TO INCLUDE IN THE REVIEW
+
+- Older saved Reformer plans with repeated exercises can still show Ready. The readiness check also accepted a 19-minute Round 1 and a 21-minute Round 2 because their combined Main time was 40 minutes.
+- With one minute left in each round, a two-sided movement could be suggested even though its two cards need to fit in one round. Trying to add it gave an incorrect duplicate warning.
+- In a check of the 20 Beginner Mat lessons with Flowing selected, the planner generated only three distinct sets of main exercises. The order can vary while the same exercises recur across lessons.
+- In a two-browser test, separate devices saved overlapping bookings without a warning. A single scheduling screen already checks for overlaps it can see.
+
+
+9. COPY-PASTE PROMPT FOR A UX REVIEW
+
+Act as a UX reviewer for an instructor-only Pilates app. Use the app flow above as the current design. The instructor is often setting up on her phone shortly before a class. She needs a clear next action and as few decisions as possible.
+
+1. Draw a simpler proposed flow for the three main journeys. Cover creating a class, starting today's class, and reusing a saved plan. Use the existing screen and button names wherever possible.
+2. Show what the instructor should see after saving a plan, booking it, losing internet, pausing mid-class, and ending early. Include the single most obvious next action on each screen.
+3. Identify which choices can use sensible defaults and which actions need an explicit decision. Keep account deletion, replacing another device's conflicting edit, and ending a class safe.
+4. Preserve separate 45-minute Mat and 50-minute Reformer classes, the 60-second Reformer cards, and distinct Beginner Reformer main rounds. Preserve the difference between a draft, a saved plan, a booking, a practice run, and a delivered session.
+5. Return a compact before-and-after diagram and the five highest-impact changes, with suggested button labels and one test scenario for each change. Prioritise fewer taps over additional screens.

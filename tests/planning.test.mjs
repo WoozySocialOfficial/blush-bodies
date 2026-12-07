@@ -10,7 +10,10 @@ import {
 import { additionalMovements, retiredMovementIds } from "../src/catalogue.ts";
 import { reformerMovements } from "../src/reformerCatalogue.ts";
 import { reformerReferenceMovements } from "../src/reformerReferenceCatalogue.ts";
-import { catalogueReplacementChoices, createCataloguePlan, replaceCatalogueMovement } from "../src/cataloguePlanning.ts";
+import {
+  buildSecondReformerRound, canBuildSecondReformerRound, catalogueReplacementChoices, createCataloguePlan,
+  hasRepeatedReformerRounds, replaceCatalogueMovement,
+} from "../src/cataloguePlanning.ts";
 import {
   assignSchedulePlan, filterSchedule, isFutureScheduleSlot,
   nextAvailableClassSlot, removeScheduleSlot, rescheduleSlot,
@@ -1064,7 +1067,7 @@ test("readiness blocks a movement assigned outside its approved phases", () => {
   assert.equal(classReadiness(draft, [source]).ready, true);
 });
 
-test("Reformer plans use 50 one-minute cards and mark planned beginner rounds", () => {
+test("Reformer plans use 50 one-minute cards and distinct beginner rounds", () => {
   const library = [...additionalMovements, ...reformerMovements, ...reformerReferenceMovements];
   const matBrief = plan().brief;
   const reformerBrief = { ...matBrief, equipment: ["Reformer"], level: "Beginner" };
@@ -1078,7 +1081,9 @@ test("Reformer plans use 50 one-minute cards and mark planned beginner rounds", 
   assert.equal(phaseTotal(reformer, "Main"), 2400);
   const main = reformer.movements.filter(move => move.phase === "Main");
   assert.deepEqual(main.map(move => move.round), [...Array(20).fill(1), ...Array(20).fill(2)]);
-  assert.deepEqual(main.slice(0, 20).map(movementSourceId), main.slice(20).map(movementSourceId));
+  const firstRound = new Set(main.slice(0, 20).map(movementSourceId));
+  assert(main.slice(20).every(move => !firstRound.has(movementSourceId(move))));
+  assert.equal(hasRepeatedReformerRounds(reformer), false);
   assert.equal(new Set(reformer.movements.map(move => move.id)).size, 50);
   assert.equal(selectionDuration(reformerMovements.find(move => move.sideMode === "paired")), 120);
   assert.equal(fitPhaseTiming(reformer.movements, "Main", "Reformer"), reformer.movements);
@@ -1098,6 +1103,36 @@ test("Reformer plans use 50 one-minute cards and mark planned beginner rounds", 
   assert(!bookingMatchesPlan({ level: "Beginner" }, reformer));
   assert(!bookingMatchesPlan({ level: "Beginner", classType: "Reformer" }, mat));
   assert(bookingMatchesPlan({ level: "Beginner", classType: "Reformer" }, reformer));
+});
+
+test("building a second Reformer round keeps the chosen first round and uses different exercises", () => {
+  const library = [...reformerMovements, ...reformerReferenceMovements];
+  const generated = createCataloguePlan({ ...plan().brief, equipment: ["Reformer"], level: "Beginner" }, library, "rounds");
+  const first = generated.movements.filter(move => move.round === 1);
+  const draft = {
+    ...generated,
+    sequenceMode: "manual",
+    movements: generated.movements.filter(move => move.round !== 2).map(({ round, ...move }) => move),
+  };
+  assert(canBuildSecondReformerRound(draft));
+  const movements = buildSecondReformerRound(draft, library, "round-two");
+  assert.deepEqual(movements.filter(move => move.round === 1), first);
+  assert.equal(movements.filter(move => move.round === 2).length, 20);
+  assert(!hasRepeatedReformerRounds({ ...draft, movements }));
+  assert(classReadiness({ ...draft, movements }, library).ready);
+  const alreadyUsed = library.find(move => move.id === movementSourceId(first[0]));
+  assert.equal(insertMovement({ ...draft, movements }, alreadyUsed, "Main", "duplicate", "both", 2), movements);
+  const legacy = { ...draft, movements: [...draft.movements, ...first.map(move => ({ ...move, round: 2 })), ...first] };
+  assert(hasRepeatedReformerRounds(legacy));
+});
+
+test("a depleted beginner library leaves the class short instead of recycling the first round", () => {
+  const library = [...reformerMovements, ...reformerReferenceMovements].filter(move => move.id !== "reformer-reference-96");
+  const draft = createCataloguePlan({ ...plan().brief, equipment: ["Reformer"], level: "Beginner" }, library, "short-round");
+  assert.equal(draft.movements.filter(move => move.round === 1).length, 20);
+  assert(draft.movements.filter(move => move.round === 2).length < 20);
+  assert(!hasRepeatedReformerRounds(draft));
+  assert(!classReadiness(draft, library).ready);
 });
 
 test("mixed Mat and Reformer bookings use the duration of each class", () => {

@@ -3,7 +3,10 @@ import { additionalMovements, retiredMovementIds } from "./src/catalogue";
 import { reformerMovements } from "./src/reformerCatalogue";
 import { reformerReferenceMovements } from "./src/reformerReferenceCatalogue";
 import { aiMovementArtwork } from "./src/aiMovementArtwork";
-import { catalogueReplacementChoices, createCataloguePlan, isLegacyReformerPlan, replaceCatalogueMovement } from "./src/cataloguePlanning";
+import {
+  buildSecondReformerRound, canBuildSecondReformerRound, catalogueReplacementChoices, createCataloguePlan,
+  hasRepeatedReformerRounds, isLegacyReformerPlan, replaceCatalogueMovement,
+} from "./src/cataloguePlanning";
 import {
   advanceTeachingPosition,
   countdownCueSecond,
@@ -76,7 +79,7 @@ import {
 import {
   PHASES, bookingMatchesPlan, classDurationMinutes, classTypeForEquipment, fillMissingPlanCues, fitPhaseTiming, insertMovement, mergeLibraryCatalog, movementAddition, movementCompatibility, movementDurationSeconds, movementEquipment, movementSourceId, nextPlanningPhase,
   orderMovementsByPosition, phaseRemaining, phaseTarget, phaseTotal,
-  planLevel, positionGroup, repeatReformerMain, sameSequenceSection, sequenceForTeaching,
+  planLevel, positionGroup, sameSequenceSection, sequenceForTeaching,
   suggestMovements, syncMovementImage, updatePlanSequence, classReadiness, inspectClassReadiness, selectionDuration, sideLabel, workingSide,
   type ClassPlan, type ClassType, type LibraryMovement, type Phase, type PlanBrief,
   type PlanMovement, type SequenceMode, type SideSelection, type WorkingSide, type ReadinessReport,
@@ -608,6 +611,10 @@ const useAppDialog = () => {
 };
 const initialLibrary: LibraryMovement[] = [...additionalMovements, ...reformerMovements, ...reformerReferenceMovements];
 const scheduledClassLabel = (slot: ScheduledClass) => `${slot.level} ${slot.classType ?? "Mat"}`;
+const bookingHasDraft = (slot: ScheduledClass, draft?: ClassPlan) =>
+  Boolean(draft && (slot.status === "NEEDS PLAN" || slot.status === "DRAFT") &&
+    (!slot.planId || slot.planId === draft.id) && bookingMatchesPlan(slot, draft) &&
+    slot.date === draft.brief.scheduledDate && slot.time === draft.brief.scheduledTime);
 const initialSchedule: ScheduledClass[] = [];
 const fmt = (n: number) =>
   String(Math.floor(Math.max(0, n) / 60)).padStart(2, "0") +
@@ -2176,7 +2183,7 @@ function InstructorHome({
                       style={s.assignCompact}
                     >
                       <CalendarDays size={13} color={C.white} />
-                      <Text style={s.assignCompactText}>Assign</Text>
+                      <Text style={s.assignCompactText}>{hasDraft ? "Continue" : "Assign"}</Text>
                     </Pressable>
                   </View>
                 )}
@@ -2373,8 +2380,9 @@ function AssignPlan({
       ) : (
         <>
           <Text style={s.sub}>{plan.brief.program} · {classDurationMinutes(classType)} min</Text>
-          <PlanDate brief={plan.brief} change={(slot) => slot && scheduleNext(slot)} booking schedule={schedule} />
-          {futureSchedule.length ? (
+          <PlanDate brief={plan.brief} change={(slot) => slot && scheduleNext(slot)}
+            bookingLabel={plan.status === "draft" ? "Save & Schedule" : "Book Class"} schedule={schedule} />
+          {plan.status === "saved" && futureSchedule.length ? (
             <PlanDisclosure title="Use an existing booking" expanded={showBookings}
               toggle={() => setShowBookings(!showBookings)}>
               {futureSchedule.map((slot) => {
@@ -2640,7 +2648,8 @@ function ScheduleManager({
         const action = slot.status === "CANCELLED" ? undefined
           : isFinishedClass(slot) ? "Review Summary"
           : slot.status === "IN PROGRESS" ? "Resume Class"
-          : slot.status === "READY" ? "Start Class" : "Choose Plan";
+          : slot.status === "READY" ? "Start Class"
+          : slot.status === "DRAFT" ? "Continue Plan" : "Choose Plan";
         return (
           <View style={[s.assignCard, s.scheduleCard, slot.status === "CANCELLED" && s.cancelledClassCard]}>
             <View style={s.row}>
@@ -3094,19 +3103,19 @@ function Create({
 function PlanDate({
   brief,
   change,
-  booking = false,
+  bookingLabel,
   schedule,
   canUseBooking,
 }: {
   brief: PlanBrief;
   change: (slot?: { date: string; time: string }) => void;
-  booking?: boolean;
+  bookingLabel?: string;
   schedule: ScheduledClass[];
   canUseBooking?: (slot: ScheduledClass) => boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const [date, setDate] = useState(!booking && brief.scheduledDate ? brief.scheduledDate : dateKeyFromOffset(1));
-  const [time, setTime] = useState(!booking && brief.scheduledTime ? brief.scheduledTime : "");
+  const [date, setDate] = useState(!bookingLabel && brief.scheduledDate ? brief.scheduledDate : dateKeyFromOffset(1));
+  const [time, setTime] = useState(!bookingLabel && brief.scheduledTime ? brief.scheduledTime : "");
   const now = useLiveNow();
   const classType = classTypeForEquipment(brief.equipment);
   const options = scheduleTimeOptions(date, now).filter((time) =>
@@ -3114,7 +3123,7 @@ function PlanDate({
       scheduleSlotsOverlap({ date, time, classType }, slot) &&
       !(slot.date === date && slot.time === time && canUseBooking?.(slot))));
   const startTime = options.includes(time) ? time : "";
-  const dateLabel = !booking && brief.scheduledDate && brief.scheduledTime
+  const dateLabel = !bookingLabel && brief.scheduledDate && brief.scheduledTime
     ? `${classDateLabel(brief.scheduledDate, true)} at ${brief.scheduledTime}` : undefined;
   const done = (slot?: { date: string; time: string }) => {
     change(slot);
@@ -3125,11 +3134,11 @@ function PlanDate({
     <>
       <ClassDateTime date={date} time={startTime} options={options} now={now} classType={classType}
         onDateChange={setDate} onTimeChange={setTime} />
-      <Main label={booking ? "Book Class" : "Use Date & Time"} onPress={() => done({ date, time: startTime })} disabled={!startTime} />
+      <Main label={bookingLabel ?? "Use Date & Time"} onPress={() => done({ date, time: startTime })} disabled={!startTime} />
       {dateLabel ? <Outline label="Schedule Later" onPress={() => done()} /> : null}
     </>
   );
-  if (booking) return <View style={s.selectGroup}>{fields}</View>;
+  if (bookingLabel) return <View style={s.selectGroup}>{fields}</View>;
 
   return (
     <PlanDisclosure
@@ -3156,6 +3165,7 @@ function Generated({
   syncStatus,
   bookedClass,
   dismissBooking,
+  viewSchedule,
   back,
   edit,
   rebuild,
@@ -3169,10 +3179,11 @@ function Generated({
   syncStatus?: "saved" | "saving" | "error";
   bookedClass?: ScheduledClass;
   dismissBooking: () => void;
+  viewSchedule: () => void;
   back: () => void;
   edit: (phase?: Phase) => void;
   rebuild: () => void;
-  save: () => void;
+  save: (planOnly?: boolean) => void;
   schedulePlan: (slotId?: string) => void;
   teach: () => void;
 }) {
@@ -3180,6 +3191,7 @@ function Generated({
   const readiness = classReadiness(plan, library);
   const valid = readiness.ready;
   const saved = plan.status === "saved";
+  const draftHasDate = Boolean(plan.brief.scheduledDate && plan.brief.scheduledTime);
   const durationMs = planTotal(plan) * 1000;
   const nextClass = schedule
     .filter(
@@ -3190,7 +3202,6 @@ function Generated({
         scheduleSlotStartsAt(slot).getTime() + durationMs > now.getTime(),
     )
     .sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`))[0];
-  const scheduleLabel = nextClass ? "Schedule Another" : "Schedule Class";
   const versionBooking = plan.sourcePlanId && schedule.find((slot) =>
     slot.planId === plan.sourcePlanId && slot.status !== "CANCELLED" && slot.status !== "IN PROGRESS" &&
     !isFinishedClass(slot) && isFutureScheduleSlot(slot, now));
@@ -3267,13 +3278,28 @@ function Generated({
         {saved && valid && versionBooking ? (
           <Outline label="Use This Version for a Booking" onPress={() => schedulePlan(versionBooking.id)} />
         ) : null}
-        {!saved && isLegacyReformerPlan(plan) ? (
+        {saved && valid && nextClass ? (
+          <Outline label="Schedule Another" onPress={() => schedulePlan()} />
+        ) : null}
+        {hasRepeatedReformerRounds(plan) ? (
+          <Outline label={saved ? "Build New Version With Different Rounds" : "Build Different Rounds"} onPress={rebuild} />
+        ) : !saved && isLegacyReformerPlan(plan) ? (
           <Outline label="Update to 50-Minute Class" onPress={rebuild} />
         ) : saved && valid && readiness.warnings.length > 0 ? (
           <Outline label="Rebuild as Draft" onPress={rebuild} />
         ) : null}
+        {!saved && valid ? <Outline label="Edit Sequence" onPress={() => edit()} /> : null}
       </ScrollView>
-      {!valid && !saved ? (
+      {!saved && valid ? (
+        <View style={s.dual}>
+          <View style={s.flex}>
+            <Outline label={draftHasDate ? "Save Plan Only" : "Save Plan"} onPress={() => save(true)} />
+          </View>
+          <View style={s.flex}>
+            <Main label="Save & Schedule" onPress={() => draftHasDate ? save() : schedulePlan()} />
+          </View>
+        </View>
+      ) : !saved ? (
         <View style={s.sticky}>
           <Main label="Fix Sequence" onPress={() => edit()} />
         </View>
@@ -3284,14 +3310,9 @@ function Generated({
           </View>
           <View style={s.flex}>
             <Main
-              label={
-                saved
-                  ? valid ? scheduleLabel : isLegacyReformerPlan(plan) ? "Update to 50-Minute Class" : "Rebuild as Draft"
-                  : plan.brief.scheduledDate
-                    ? "Save & Schedule"
-                    : "Save Plan"
-              }
-              onPress={saved ? (valid ? () => schedulePlan() : rebuild) : save}
+              label={valid ? nextClass ? "View Schedule" : "Schedule Class"
+                : isLegacyReformerPlan(plan) ? "Update to 50-Minute Class" : "Rebuild as Draft"}
+              onPress={valid ? nextClass ? viewSchedule : () => schedulePlan() : rebuild}
             />
           </View>
         </View>
@@ -3447,8 +3468,7 @@ function Classes({
   const classType = classTypeForEquipment(plan.brief.equipment);
   const suggestions = suggestMovements(plan, library, phase);
   const fittedPhase = fitPhaseTiming(plan.movements, phase, classType);
-  const repeatedMain = plan.status === "draft" && phase === "Main"
-    ? repeatReformerMain(plan) : plan.movements;
+  const canAddSecondRound = plan.status === "draft" && phase === "Main" && canBuildSecondReformerRound(plan);
   const phaseIssues = issues.filter((issue) => filter === "All" || issue.phase === phase);
   const editingSource = draftMovement
     ? library.find((item) => item.id === movementSourceId(draftMovement))
@@ -3596,6 +3616,9 @@ function Classes({
         {notice ? <Text accessibilityLiveRegion="polite" style={s.sequenceNotice}>{notice}</Text> : null}
         {isLegacyReformerPlan(plan) ? (
           <Outline label="Update to 50-Minute Class" onPress={rebuild} />
+        ) : hasRepeatedReformerRounds(plan) ? (
+          <Outline label={plan.status === "saved" ? "Build New Version With Different Rounds" : "Build Different Rounds"}
+            onPress={rebuild} />
         ) : null}
         {phaseIssues.map(({ message, movementId }) => {
           const index = movementId ? plan.movements.findIndex((movement) => movement.id === movementId) : -1;
@@ -3618,8 +3641,9 @@ function Classes({
             </Pressable>
           ) : null}
         </View>
-        {repeatedMain !== plan.movements ? (
-          <Outline label="Repeat Main as Round 2" onPress={() => applyChange(repeatedMain)} />
+        {canAddSecondRound ? (
+          <Outline label="Build Round 2 With Different Exercises"
+            onPress={() => applyChange(buildSecondReformerRound(plan, library, Crypto.randomUUID()))} />
         ) : null}
         {plan.status === "draft" ? (
           <PlanDate brief={plan.brief} schedule={schedule} canUseBooking={canUseBooking} change={setClassDate} />
@@ -5905,6 +5929,7 @@ function ManagePlan({
   back,
   open,
   duplicate,
+  rebuildRounds,
   assign,
   practise,
   rename,
@@ -5915,6 +5940,7 @@ function ManagePlan({
   back: () => void;
   open: () => void;
   duplicate: () => void;
+  rebuildRounds?: () => void;
   assign?: () => void;
   practise?: () => void;
   rename: (name: string) => void;
@@ -6009,6 +6035,17 @@ function ManagePlan({
       ) : null}
       <Text style={s.group}>PLAN ACTIONS</Text>
       <View style={s.manageActions}>
+        {rebuildRounds ? (
+          <Pressable onPress={rebuildRounds} style={s.manageAction} accessibilityRole="button"
+            accessibilityLabel="Build New Version With Different Rounds">
+            <RefreshCw size={21} color={C.rose} />
+            <View style={s.flex}>
+              <Text style={s.settingText}>Build different rounds</Text>
+              <Text style={s.sub}>Create a draft with a new exercise list for each round</Text>
+            </View>
+            <ChevronRight size={19} color={C.muted} />
+          </Pressable>
+        ) : null}
         <Pressable onPress={open} style={s.manageAction}>
           <List size={21} color={C.rose} />
           <View style={s.flex}>
@@ -6613,14 +6650,16 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
   const [schedule, setSchedule] = useState<ScheduledClass[]>(initialSchedule);
   const [calendarOfferId, setCalendarOfferId] = useState<string>();
   const displaySchedule = useMemo(() => schedule.map((slot) => {
+    if (bookingHasDraft(slot, draftPlan)) return { ...slot, status: "DRAFT" as const };
+    if (slot.status === "DRAFT") return { ...slot, status: "NEEDS PLAN" as const };
     if (slot.status !== "COMPLETED") return slot;
     const result = sessionHistory.find((session) => session.scheduledClassId === slot.id);
     return result && result.completed < result.total ? { ...slot, status: "ENDED EARLY" as const } : slot;
-  }), [schedule, sessionHistory]);
+  }), [schedule, sessionHistory, draftPlan]);
   const [homeDate, setHomeDate] = useState(localDateKey());
   const [scheduleEditId, setScheduleEditId] = useState<string | undefined>();
   const [scheduleReturnScreen, setScheduleReturnScreen] = useState<
-    "profile" | "home"
+    "profile" | "home" | "generated"
   >("profile");
   const [assignmentSlotId, setAssignmentSlotId] = useState<
     string | undefined
@@ -7060,6 +7099,11 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     setTab(next);
     setScreen(next);
   };
+  const openSchedule = (from: typeof scheduleReturnScreen) => {
+    setScheduleReturnScreen(from);
+    setScheduleEditId(undefined);
+    setScreen("schedule");
+  };
   const openClassCreator = (from: typeof classCreatorReturn) => {
     if (from !== "assign") setAssignmentSlotId(undefined);
     setClassCreatorReturn(from);
@@ -7109,11 +7153,13 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     openNewDraft(draft);
   };
   const rebuildPlan = (source: ClassPlan) => {
-    const draft = createPlan(source.status === "draft" ? source.brief : {
+    const brief = source.status === "draft" ? source.brief : {
       ...source.brief,
       scheduledDate: undefined,
       scheduledTime: undefined,
-    }, libraryMovements);
+    };
+    const draft = createCataloguePlan(brief, libraryMovements, `BB-${Crypto.randomUUID()}`,
+      { splitReformerMain: hasRepeatedReformerRounds(source) });
     if (!classReadiness(draft, libraryMovements).ready) {
       showAlert(
         "More reviewed movements needed",
@@ -7123,7 +7169,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     }
     if (source.status === "draft") {
       changeSequence(draft.movements, "auto", () => {
-        setSequenceNotice("Reformer timing updated. Use Undo to restore your previous sequence.");
+        setSequenceNotice("Sequence rebuilt. Use Undo to restore your previous sequence.");
         setEditorPhase("All");
         setScreen("editor");
       });
@@ -7135,15 +7181,15 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
   const canUseBooking = (slot: ScheduledClass) =>
     !isFinishedClass(slot) && slot.status !== "IN PROGRESS" && bookingMatchesPlan(slot, plan) &&
     (slot.id === assignmentSlotId || !slot.planId || slot.planId === plan.id);
-  const getPlanBooking = (currentSchedule: ScheduledClass[]): ScheduledClass | undefined => {
-    const { scheduledDate: date, scheduledTime: time } = plan.brief;
+  const getPlanBooking = (currentSchedule: ScheduledClass[], proposedPlan: ClassPlan): ScheduledClass | undefined => {
+    const { scheduledDate: date, scheduledTime: time } = proposedPlan.brief;
     if (!date || !time) return undefined;
-    const classType = classTypeForEquipment(plan.brief.equipment);
+    const classType = classTypeForEquipment(proposedPlan.brief.equipment);
     const proposed = { date, time, classType };
     const matching = currentSchedule.find((slot) => slot.status !== "CANCELLED" &&
       slot.date === date && slot.time === time && canUseBooking(slot));
     if (!isFutureScheduleSlot(proposed, new Date()) && (!matching || matching.id !== assignmentSlotId))
-      throw new Error("Choose a future class time, or choose Schedule Later.");
+      throw new Error("Choose a future class time, or save the plan for later.");
     const conflict = currentSchedule.find((slot) => slot.status !== "CANCELLED" &&
       slot.id !== matching?.id && scheduleSlotsOverlap(proposed, slot));
     if (conflict)
@@ -7151,17 +7197,16 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     return {
       ...proposed,
       id: matching?.id ?? `slot-${Crypto.randomUUID()}`,
-      level: planLevel(plan), lesson: `${plan.brief.week} / ${plan.brief.day}`,
-      status: "READY", planId: plan.id,
+      level: planLevel(proposedPlan), lesson: `${proposedPlan.brief.week} / ${proposedPlan.brief.day}`,
+      status: "READY", planId: proposedPlan.id,
     };
   };
-  const persistPlan = () => {
-    const saved: ClassPlan = { ...plan, status: "saved" };
+  const persistPlan = (saved: ClassPlan) => {
     let booking: ScheduledClass | undefined;
     void persistWorkspaceChange("Saving your plan…", (current) => {
       if (current.hasActiveDraft && current.plan.id === plan.id && !sameWorkspaceValue(current.plan, plan))
         throw new Error("This draft changed while syncing. Review it and try saving again.");
-      booking = getPlanBooking(current.schedule);
+      booking = getPlanBooking(current.schedule, saved);
       const keepDraft = current.hasActiveDraft && current.plan.id !== saved.id;
       return {
         ...current,
@@ -7177,17 +7222,24 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
       setDraftPlan(next.hasActiveDraft ? next.plan : undefined);
       setSavedPlans(next.savedPlans);
       setSchedule(next.schedule);
-      if (booking) {
-        setCalendarOfferId(booking.id);
-        setAssignmentSlotId(undefined);
-      }
+      setCalendarOfferId(booking?.id);
+      setAssignmentSlotId(undefined);
       setScreen("generated");
     }).catch((error) => showAlert("Could not save your plan",
       error instanceof Error ? error.message : "Check this device’s storage and try again."));
   };
-  const savePlan = () => {
+  const savePlan = (selectedTime?: { date: string; time: string } | null) => {
+    const saved: ClassPlan = {
+      ...plan,
+      status: "saved",
+      brief: selectedTime === undefined ? plan.brief : {
+        ...plan.brief,
+        scheduledDate: selectedTime?.date,
+        scheduledTime: selectedTime?.time,
+      },
+    };
     try {
-      getPlanBooking(schedule);
+      getPlanBooking(schedule, saved);
     } catch (error) {
       showAlert("Class time unavailable", error instanceof Error ? error.message : "Choose another class time.");
       return;
@@ -7200,8 +7252,9 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     }
     if (report.warnings.length) {
       confirmAction({ title: "Save with sequence warnings?", message: report.warnings.join("\n"),
-        confirmText: "Save Plan", cancelText: "Review", onConfirm: persistPlan });
-    } else persistPlan();
+        confirmText: saved.brief.scheduledDate ? "Save & Schedule" : "Save Plan",
+        cancelText: "Review", onConfirm: () => persistPlan(saved) });
+    } else persistPlan(saved);
   };
   const renamePlan = (name: string) => {
     setPlan((current) => ({
@@ -7366,6 +7419,17 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     setHomeDate(date);
     setAssignmentSlotId(undefined);
     select("home");
+  };
+  const openBookingPlan = (slot: ScheduledClass, from: "home" | "schedule") => {
+    setAssignmentSlotId(slot.id);
+    setSchedulePlanReturn(from);
+    if (draftPlan && bookingHasDraft(slot, draftPlan)) {
+      setSequenceHistory([]);
+      setSequenceNotice("");
+      showDraft(draftPlan);
+      setEditorPhase(nextPlanningPhase(draftPlan));
+      setScreen(classReadiness(draftPlan, libraryMovements).ready ? "generated" : "editor");
+    } else setScreen("assign");
   };
   const findPlan = (planId?: string) =>
     savedPlans.find((saved) => saved.id === planId) ??
@@ -7782,8 +7846,10 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     const library = mergeLibraryCatalog(initialLibrary, stored.libraryMovements ?? [], removedIds, retiredMovementIds);
     let currentPlan = stored.plan ? fillMissingPlanCues(stored.plan, library) : fallbackPlan ?? createDefaultPlan(library);
     if (currentPlan.status === "draft" && currentPlan.version === 1 && currentPlan.sequenceMode === "auto" &&
-        isLegacyReformerPlan(currentPlan) && PHASES.every((phase) => phaseTotal(currentPlan, phase) === phaseTarget(phase))) {
-      const updated = createCataloguePlan(currentPlan.brief, library, currentPlan.id);
+        (hasRepeatedReformerRounds(currentPlan) || (isLegacyReformerPlan(currentPlan) &&
+          PHASES.every((phase) => phaseTotal(currentPlan, phase) === phaseTarget(phase))))) {
+      const updated = createCataloguePlan(currentPlan.brief, library, currentPlan.id,
+        { splitReformerMain: hasRepeatedReformerRounds(currentPlan) });
       if (classReadiness(updated, library).ready) currentPlan = { ...currentPlan, movements: updated.movements };
     }
     const active = stored.activeTeachingSession;
@@ -8959,7 +9025,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
           }}
           create={() => openClassCreator("assign")}
           assign={assignPlan}
-          scheduleNext={schedulePlanAt}
+          scheduleNext={plan.status === "draft" && !assignmentSlotId ? (slot) => savePlan(slot) : schedulePlanAt}
         />
       </View>
     );
@@ -8989,11 +9055,8 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
           cancel={cancelScheduledClass}
           openBooking={(slot) => {
             if (isFinishedClass(slot)) reviewScheduledClass(slot, "schedule");
-            else if (slot.status === "NEEDS PLAN" || slot.status === "DRAFT") {
-              setAssignmentSlotId(slot.id);
-              setSchedulePlanReturn("schedule");
-              setScreen("assign");
-            } else startScheduledClass(slot);
+            else if (slot.status === "NEEDS PLAN" || slot.status === "DRAFT") openBookingPlan(slot, "schedule");
+            else startScheduledClass(slot);
           }}
         />
         {pendingUndo ? (
@@ -9039,6 +9102,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
           back={() => setScreen("classes")}
           open={() => setScreen("generated")}
           duplicate={() => duplicatePlan(plan)}
+          rebuildRounds={hasRepeatedReformerRounds(plan) ? () => rebuildPlan(plan) : undefined}
           assign={ready ? () => {
             setAssignmentSlotId(undefined);
             setSchedulePlanReturn("managePlan");
@@ -9102,19 +9166,11 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
             setSelectedDate={setHomeDate}
             activeSession={activeTeachingSession}
             create={() => openClassCreator("home")}
-            assign={(slot) => {
-              setAssignmentSlotId(slot.id);
-              setSchedulePlanReturn("home");
-              setScreen("assign");
-            }}
+            assign={(slot) => openBookingPlan(slot, "home")}
             start={startScheduledClass}
             resume={openActiveTeachingSession}
             review={reviewScheduledClass}
-            openSchedule={() => {
-              setScheduleReturnScreen("home");
-              setScheduleEditId(undefined);
-              setScreen("schedule");
-            }}
+            openSchedule={() => openSchedule("home")}
             openProfile={() => select("profile")}
             modify={(slot) => {
               setScheduleReturnScreen("home");
@@ -9167,13 +9223,17 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
             syncStatus={supabaseConfigured ? saveStatus : undefined}
             bookedClass={calendarOfferSlot?.planId === plan.id ? calendarOfferSlot : undefined}
             dismissBooking={() => setCalendarOfferId(undefined)}
+            viewSchedule={() => {
+              setCalendarOfferId(undefined);
+              openSchedule("generated");
+            }}
             back={() => select("classes")}
             edit={(phase) => {
               setEditorPhase(phase ?? "Warm-up");
               setScreen("editor");
             }}
             rebuild={() => rebuildPlan(plan)}
-            save={savePlan}
+            save={(planOnly) => savePlan(planOnly ? null : undefined)}
             schedulePlan={(slotId) => {
               setAssignmentSlotId(slotId);
               setSchedulePlanReturn("generated");
@@ -9260,7 +9320,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
             notice={sequenceNotice}
             filter={editorPhase}
             setFilter={setEditorPhase}
-            save={savePlan}
+            save={() => savePlan()}
             rebuild={() => rebuildPlan(plan)}
             back={() => plan.status === "saved" ? setScreen("generated") : select("classes")}
             setClassDate={(slot) => showDraft({

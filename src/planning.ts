@@ -145,23 +145,6 @@ export const phaseTarget = (phase: Phase, type: ClassType = "Mat") =>
   (phase === "Main" ? classDurationMinutes(type) - 10 : 5) * 60;
 export const reformerRoundSeconds = phaseTarget("Main", "Reformer") / 2;
 
-export const repeatReformerMain = (plan: ClassPlan) => {
-  if (classTypeForEquipment(plan.brief.equipment) !== "Reformer") return plan.movements;
-  const main = plan.movements.filter((move) => move.phase === "Main");
-  if (main.length * REFORMER_MOVEMENT_SECONDS !== reformerRoundSeconds ||
-      main.some((move) => move.round || move.duration !== REFORMER_MOVEMENT_SECONDS)) return plan.movements;
-  const first = main.map((move) => ({ ...move, round: 1 }));
-  const second = main.map((move) => ({
-    ...move, round: 2, id: `${move.id}-round-2`,
-    ...(move.pairId ? { pairId: `${move.pairId}-round-2` } : {}),
-  }));
-  return [
-    ...plan.movements.filter((move) => move.phase === "Warm-up"),
-    ...first,
-    ...second,
-    ...plan.movements.filter((move) => move.phase !== "Warm-up" && move.phase !== "Main"),
-  ];
-};
 export const phaseTotal = (plan: ClassPlan, phase: Phase) =>
   plan.movements.reduce((sum, move) => sum + (move.phase === phase ? move.duration : 0), 0);
 export const phaseRemaining = (plan: ClassPlan, phase: Phase) =>
@@ -297,15 +280,14 @@ export const sideLabel = (movement: PlanMovement) => {
 };
 
 const movementAdditionInRound = (plan: ClassPlan, movement: LibraryMovement, phase: Phase, round?: number) => {
-  const existing = plan.movements.filter((card) => movementSourceId(card) === movement.id &&
-    (round === undefined || card.phase !== phase || card.round === round));
+  const existing = plan.movements.filter((card) => movementSourceId(card) === movement.id);
   if (!existing.length) return { side: "both" as const, seconds: selectionDuration(movement, "left"), round };
 
   // A single side can be completed in its original phase at the same duration.
-  const [card] = existing;
-  const side = workingSide(card);
-  if (movement.sideMode === "paired" && existing.length === 1 && card.phase === phase &&
-      (side === "left" || side === "right"))
+  const matching = existing.filter((card) => card.phase === phase && card.round === round);
+  const card = matching[0];
+  const side = card && workingSide(card);
+  if (movement.sideMode === "paired" && matching.length === 1 && (side === "left" || side === "right"))
     return { side: side === "left" ? "right" as const : "left" as const, seconds: card.duration, pairId: card.pairId, round };
   return null;
 };
@@ -442,7 +424,7 @@ export const sequenceWarnings = (movements: PlanMovement[]) => {
 };
 
 export const suggestMovements = (
-  plan: ClassPlan, library: LibraryMovement[], phase: Phase, remaining = phaseRemaining(plan, phase),
+  plan: ClassPlan, library: LibraryMovement[], phase: Phase, remaining = phaseRemaining(plan, phase), round?: number,
 ) => {
   if (remaining <= 0) return [];
   const levels = ["Beginner", "Intermediate", "Advanced"];
@@ -450,7 +432,7 @@ export const suggestMovements = (
   const classType = classTypeForEquipment(plan.brief.equipment);
   const cardSeconds = movementDurationSeconds(classType);
   const equipment = new Set(plan.brief.equipment.map((item) => item.toLowerCase()));
-  const phaseMoves = plan.movements.filter((move) => move.phase === phase);
+  const phaseMoves = plan.movements.filter((move) => move.phase === phase && (round === undefined || move.round === round));
   const last = phaseMoves[phaseMoves.length - 1];
   const used = new Set(plan.movements.map(movementSourceId));
   const candidates = library

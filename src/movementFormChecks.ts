@@ -111,7 +111,7 @@ export const reformerReferenceFormChecks: Record<number, string> = {
   45: "Watch the order on the way back. Fold the elbows while the shoulders are settled, then bring the forearms in.",
   47: "Keep the heels reaching away and both sit bones weighted when the elbows pass the waist.",
   48: "Keep the upper arms below any point where the shoulders start to rise. Match the elbow height on both sides.",
-  49: "Make the turn small enough for both heels to remain still. Let the forward hand stay in line with its shoulder.",
+  49: "Keep both heels still as the elbow draws back. Let the forward hand stay in line with its shoulder.",
   51: "Keep equal tension in both straps through the lowest part of the rollback. Come up at the same pace.",
   52: "Hold the rollback depth through the turn. Keep the legs steady and bring the handles back to the centre together.",
   54: "Keep the knees firmly supported and the hands even on the bar. Watch for the hips to follow the chest.",

@@ -6,7 +6,7 @@ type ReformerExercise = {
   id: string;
   name: string;
   position: string;
-  phase: Phase;
+  phase: Phase | Phase[];
   cue: string;
   sideMode?: LibraryMovement["sideMode"];
 };
@@ -21,11 +21,11 @@ const starterExercises: ReformerExercise[] = [
     cue: "Rock the pelvis through a small range while the carriage stays still. Finish midway between the two positions.",
   },
   {
-    id: "footwork-heels", name: "Parallel Heel Footwork", position: "Supine", phase: "Warm-up",
+    id: "footwork-heels", name: "Parallel Heel Footwork", position: "Supine", phase: ["Warm-up", "Main"],
     cue: "Keep both heels steady on the footbar. Follow the line of your toes with your knees and slow the carriage on its way home.",
   },
   {
-    id: "footwork-toes", name: "Parallel Toe Footwork", position: "Supine", phase: "Warm-up",
+    id: "footwork-toes", name: "Parallel Toe Footwork", position: "Supine", phase: ["Warm-up", "Main"],
     cue: "Press through the balls of both feet and keep both heels level as the carriage travels.",
   },
   {
@@ -85,7 +85,7 @@ export const reformerMovements: LibraryMovement[] = starterExercises.map(({ id, 
   equipment: "Reformer",
   level: "Beginner",
   duration: movementDurationSeconds("Reformer"),
-  phases: [phase],
+  phases: Array.isArray(phase) ? phase : [phase],
   cues: [cue],
   formCheck: reformerStarterFormChecks[id],
   sideMode: sideMode ?? "together",
