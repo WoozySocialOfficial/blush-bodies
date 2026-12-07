@@ -81,6 +81,7 @@ import {
   orderMovementsByPosition, phaseRemaining, phaseTarget, phaseTotal,
   planLevel, positionGroup, sameSequenceSection, sequenceForTeaching,
   suggestMovements, syncMovementImage, updatePlanSequence, classReadiness, inspectClassReadiness, selectionDuration, sideLabel, workingSide,
+  hasReformerRounds, reformerRounds, reformerRoundRemaining, reformerRoundSeconds,
   type ClassPlan, type ClassType, type LibraryMovement, type Phase, type PlanBrief,
   type PlanMovement, type SequenceMode, type SideSelection, type WorkingSide, type ReadinessReport,
 } from "./src/planning";
@@ -171,6 +172,9 @@ import {
 } from "react-native";
 
 type Tab = "home" | "classes" | "library" | "insights" | "profile";
+type EditorFilter = "All" | Phase | "Round 1" | "Round 2";
+const filterForRound = (round: number): EditorFilter => round === 1 ? "Round 1" : "Round 2";
+const roundFromFilter = (filter: EditorFilter) => filter === "Round 1" ? 1 : filter === "Round 2" ? 2 : undefined;
 type Role = "instructor";
 type Screen =
   | Tab
@@ -776,7 +780,11 @@ function TeachingKeepAwake() {
   useKeepAwake("blush-bodies-teaching-session");
   return null;
 }
-function ReadinessChecks({ report }: { report: ReadinessReport }) {
+function ReadinessChecks({ report, issues, reviewRound }: {
+  report: ReadinessReport;
+  issues: ReturnType<typeof inspectClassReadiness>["issues"];
+  reviewRound: (round: number) => void;
+}) {
   return (
     <View style={s.readiness}>
       <View style={s.readinessHeading}>
@@ -787,7 +795,11 @@ function ReadinessChecks({ report }: { report: ReadinessReport }) {
         {report.ready ? report.warnings.length ? "Ready with sequence warnings" : "Timing and side checks passed" :
           `${report.errors.length} ${report.errors.length === 1 ? "fix" : "fixes"} needed`}
       </Text>
-      {report.errors.map((message) => <Text key={message} style={s.readinessError}>{message}</Text>)}
+      {issues.map(({ message, round }) => round ? (
+        <Pressable key={message} accessibilityRole="button" onPress={() => reviewRound(round)} style={s.syncRetry}>
+          <Text style={s.readinessError}>{message}</Text>
+        </Pressable>
+      ) : <Text key={message} style={s.readinessError}>{message}</Text>)}
       {report.warnings.map((message) => <Text key={message} style={s.planningWarning}>{message}</Text>)}
     </View>
   );
@@ -3181,14 +3193,14 @@ function Generated({
   dismissBooking: () => void;
   viewSchedule: () => void;
   back: () => void;
-  edit: (phase?: Phase) => void;
+  edit: (phase?: EditorFilter) => void;
   rebuild: () => void;
   save: (planOnly?: boolean) => void;
   schedulePlan: (slotId?: string) => void;
   teach: () => void;
 }) {
   const now = useLiveNow();
-  const readiness = classReadiness(plan, library);
+  const { report: readiness, issues } = inspectClassReadiness(plan, library);
   const valid = readiness.ready;
   const saved = plan.status === "saved";
   const draftHasDate = Boolean(plan.brief.scheduledDate && plan.brief.scheduledTime);
@@ -3274,7 +3286,7 @@ function Generated({
             </Pressable>
           );
         })}
-        <ReadinessChecks report={readiness} />
+        <ReadinessChecks report={readiness} issues={issues} reviewRound={(round) => edit(filterForRound(round))} />
         {saved && valid && versionBooking ? (
           <Outline label="Use This Version for a Booking" onPress={() => schedulePlan(versionBooking.id)} />
         ) : null}
@@ -3301,7 +3313,7 @@ function Generated({
         </View>
       ) : !saved ? (
         <View style={s.sticky}>
-          <Main label="Fix Sequence" onPress={() => edit()} />
+          <Main label="Fix Sequence" onPress={() => edit(issues[0]?.round ? filterForRound(issues[0].round) : issues[0]?.phase)} />
         </View>
       ) : (
         <View style={s.dual}>
@@ -3436,13 +3448,13 @@ function Classes({
   rebuild: () => void;
   setClassDate: (slot?: { date: string; time: string }) => void;
   library: LibraryMovement[];
-  add: (movement: LibraryMovement, phase: Phase) => void;
+  add: (movement: LibraryMovement, phase: Phase, round?: number) => void;
   reviewMovement: (movement: LibraryMovement, phase: Phase) => void;
   undo: () => void;
   canUndo: boolean;
   notice: string;
-  filter: "All" | Phase;
-  setFilter: (filter: "All" | Phase) => void;
+  filter: EditorFilter;
+  setFilter: (filter: EditorFilter) => void;
 }) {
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
   const [draftMovement, setDraftMovement] = useState<PlanMovement | null>(null);
@@ -3451,9 +3463,13 @@ function Classes({
   const [showOrder, setShowOrder] = useState(false);
   const sequenceScroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const scrollGesture = useNativeGesture({ enabled: Platform.OS !== "web" });
+  const showRounds = hasReformerRounds(plan);
+  const round = showRounds ? roundFromFilter(filter) : undefined;
+  const phaseFilter = filter === "Round 1" || filter === "Round 2" ? "Main" : filter;
   const visible = plan.movements
     .map((movement, index) => ({ movement, index }))
-    .filter((item) => filter === "All" || item.movement.phase === filter);
+    .filter(({ movement }) => phaseFilter === "All" ||
+      (movement.phase === phaseFilter && (round === undefined || movement.round === round)));
   const { showAlert } = useAppDialog();
   const { report: readiness, issues } = inspectClassReadiness(plan, library);
   const valid = readiness.ready;
@@ -3464,12 +3480,13 @@ function Classes({
   useEffect(() => {
     if (!valid) setShowChecks(true);
   }, [valid]);
-  const phase = filter === "All" ? nextPlanningPhase(plan) : filter;
+  const phase = phaseFilter === "All" ? nextPlanningPhase(plan) : phaseFilter;
   const classType = classTypeForEquipment(plan.brief.equipment);
-  const suggestions = suggestMovements(plan, library, phase);
+  const suggestions = suggestMovements(plan, library, phase, undefined, round);
   const fittedPhase = fitPhaseTiming(plan.movements, phase, classType);
   const canAddSecondRound = plan.status === "draft" && phase === "Main" && canBuildSecondReformerRound(plan);
-  const phaseIssues = issues.filter((issue) => filter === "All" || issue.phase === phase);
+  const phaseIssues = issues.filter((issue) => phaseFilter === "All" ||
+    (issue.phase === phase && (round === undefined || issue.round === undefined || issue.round === round)));
   const editingSource = draftMovement
     ? library.find((item) => item.id === movementSourceId(draftMovement))
     : undefined;
@@ -3486,7 +3503,7 @@ function Classes({
     next.splice(target, 0, movement);
     applyChange(next, "manual");
   };
-  const drag = useSequenceDrag(plan.movements, filter, sequenceScroll, move);
+  const drag = useSequenceDrag(plan.movements, phaseFilter, sequenceScroll, move);
   const replace = (index: number) => {
     const choices = catalogueReplacementChoices(plan, index, library);
     if (!choices.length) {
@@ -3552,12 +3569,12 @@ function Classes({
     );
     closeEditor();
   };
-  const phaseStatus = (phase: Phase) => {
-    const difference = phaseTotal(plan, phase) - phaseTarget(phase, classType);
+  const phaseStatus = (difference: number) => {
     if (difference === 0) return "On target";
-    return `${fmt(Math.abs(difference))} ${difference > 0 ? "over" : "short"}`;
+    return `${fmt(Math.abs(difference))} ${difference > 0 ? "short" : "over"}`;
   };
-  const selectPhase = (next: "All" | Phase) => {
+  const remaining = round === undefined ? phaseRemaining(plan, phase) : reformerRoundRemaining(plan, round);
+  const selectPhase = (next: EditorFilter) => {
     setFilter(next);
     sequenceScroll.current?.scrollTo({ y: 0, animated: false });
   };
@@ -3580,7 +3597,7 @@ function Classes({
         <Text style={s.sub}>{plan.brief.program} · {fmt(planTotal(plan))} total</Text>
         <View style={s.phaseTimingStrip} accessibilityRole="tablist">
           {(["All", ...PHASES] as const).map((option) => {
-            const selected = filter === option;
+            const selected = phaseFilter === option;
             const time = option === "All" ? planTotal(plan) : phaseTotal(plan, option);
             return (
               <Pressable key={option} onPress={() => selectPhase(option)}
@@ -3607,10 +3624,26 @@ function Classes({
         onScroll={(event) => drag.scroll(event.nativeEvent.contentOffset.y)}
         onContentSizeChange={(_width, height) => drag.resize(height)}
       >
+        {showRounds && phaseFilter === "Main" ? (
+          <View style={s.sequenceModes} accessibilityRole="tablist">
+            <Pressable style={[s.sequenceMode, !round && s.sequenceModeOn]} accessibilityRole="tab"
+              aria-selected={!round} onPress={() => selectPhase("Main")}>
+              <Text style={s.planOptionText}>Both rounds</Text>
+            </Pressable>
+            {reformerRounds.map((number) => (
+              <Pressable key={number} style={[s.sequenceMode, round === number && s.sequenceModeOn]}
+                accessibilityRole="tab" aria-selected={round === number} accessibilityLabel={`Round ${number}`}
+                onPress={() => selectPhase(filterForRound(number))}>
+                <Text style={s.planOptionText}>Round {number}</Text>
+                <Text style={s.sub}>{fmt(reformerRoundSeconds - reformerRoundRemaining(plan, number))}</Text>
+              </Pressable>
+            ))}
+          </View>
+        ) : null}
         <View style={s.row}>
-          <Text style={s.blockTitle}>{filter === "All" ? "All movements" : phase}</Text>
-          {filter !== "All" ? (
-            <Text style={[s.sub, phaseRemaining(plan, phase) === 0 && s.greenText]}>{phaseStatus(phase)}</Text>
+          <Text style={s.blockTitle}>{round ? `Round ${round}` : filter === "All" ? "All movements" : phase}</Text>
+          {filter !== "All" && (!showRounds || phase !== "Main" || round) ? (
+            <Text style={[s.sub, remaining === 0 && s.greenText]}>{phaseStatus(remaining)}</Text>
           ) : null}
         </View>
         {notice ? <Text accessibilityLiveRegion="polite" style={s.sequenceNotice}>{notice}</Text> : null}
@@ -3620,8 +3653,14 @@ function Classes({
           <Outline label={plan.status === "saved" ? "Build New Version With Different Rounds" : "Build Different Rounds"}
             onPress={rebuild} />
         ) : null}
-        {phaseIssues.map(({ message, movementId }) => {
+        {phaseIssues.map(({ message, movementId, round: issueRound }) => {
           const index = movementId ? plan.movements.findIndex((movement) => movement.id === movementId) : -1;
+          if (issueRound && issueRound !== round) return (
+            <Pressable key={message} onPress={() => selectPhase(filterForRound(issueRound))}
+              accessibilityRole="button" style={s.syncRetry}>
+              <Text style={s.readinessError}>{message}</Text>
+            </Pressable>
+          );
           return index < 0 ? <Text key={message} style={s.readinessError}>{message}</Text>
             : <Pressable key={message} onPress={() => beginEdit(index)} accessibilityRole="button" style={s.syncRetry}>
               <Text style={s.readinessError}>{message}</Text>
@@ -3631,7 +3670,7 @@ function Classes({
           <Pressable onPress={() => open(phase)}
             style={[s.addMovementButton, s.flex]} accessibilityRole="button">
             <Plus size={17} color={C.rose} />
-            <Text style={s.addMovementText}>Add to {phase.toLowerCase()}</Text>
+            <Text style={s.addMovementText}>{round ? `Add to Round ${round}` : `Add to ${phase.toLowerCase()}`}</Text>
           </Pressable>
           {fittedPhase !== plan.movements ? (
             <Pressable onPress={() => applyChange(fittedPhase)}
@@ -3654,7 +3693,7 @@ function Classes({
         ) : null}
         {visible.map(({ movement, index }) => (
           <Fragment key={`${movement.id}-${index}`}>
-          {movement.round && movement.round !== plan.movements[index - 1]?.round ? (
+          {!round && movement.round && movement.round !== plan.movements[index - 1]?.round ? (
             <Text style={s.blockTitle} accessibilityRole="header">Main · Round {movement.round}</Text>
           ) : null}
           <Animated.View
@@ -3702,7 +3741,7 @@ function Classes({
         ))}
         {suggestions.length > 0 ? (
         <View style={s.suggestions}>
-          <Text style={s.label}>SUGGESTED FOR {phase.toUpperCase()}</Text>
+          <Text style={s.label}>SUGGESTED FOR {round ? `ROUND ${round}` : phase.toUpperCase()}</Text>
           {suggestions.map(({ movement, reason }) => (
             <View key={movement.id} style={s.suggestionRow}>
               <MovementVisual movement={movement} style={s.suggestionImage} label={movement.name} />
@@ -3714,10 +3753,10 @@ function Classes({
               </View>
               <Pressable
                 onPress={() => movement.reviewStatus === "needs-review"
-                  ? reviewMovement(movement, phase) : add(movement, phase)}
+                  ? reviewMovement(movement, phase) : add(movement, phase, round)}
                 style={s.suggestionAdd} accessibilityRole="button"
                 accessibilityLabel={movement.reviewStatus === "needs-review"
-                  ? `Review ${movement.name}` : `Add ${movement.name} to ${phase}`}>
+                  ? `Review ${movement.name}` : `Add ${movement.name} to ${round ? `Round ${round}` : phase}`}>
                 {movement.reviewStatus === "needs-review"
                   ? <Pencil size={19} color={C.rose} /> : <Plus size={20} color={C.rose} />}
               </Pressable>
@@ -3752,7 +3791,10 @@ function Classes({
           toggle={() => setShowChecks(!showChecks)}
         >
           <ScrollView style={s.sequenceChecks} nestedScrollEnabled>
-            {readiness.errors.map((message) => <Text key={message} style={s.readinessError}>{message}</Text>)}
+            {issues.map(({ message, round: issueRound }) => issueRound && issueRound !== round ? (
+              <Pressable key={message} accessibilityRole="button" onPress={() => selectPhase(filterForRound(issueRound))}
+                style={s.syncRetry}><Text style={s.readinessError}>{message}</Text></Pressable>
+            ) : <Text key={message} style={s.readinessError}>{message}</Text>)}
             {readiness.warnings.map((message) => <Text key={message} style={s.planningWarning}>{message}</Text>)}
             {!readiness.errors.length && !readiness.warnings.length ? (
               <Text style={s.sequenceNotice}>Timing and side checks passed.</Text>
@@ -3885,6 +3927,7 @@ function Classes({
 }
 function Plans({
   plan,
+  library,
   hasActiveDraft,
   savedPlans,
   schedule,
@@ -3898,6 +3941,7 @@ function Plans({
   openDeleted,
 }: {
   plan: ClassPlan;
+  library: LibraryMovement[];
   hasActiveDraft: boolean;
   savedPlans: ClassPlan[];
   schedule: ScheduledClass[];
@@ -3939,6 +3983,7 @@ function Plans({
   const nextClassForPlan = (planId: string) =>
     upcomingSchedule.find((slot) => slot.planId === planId);
   const scheduleLabelForPlan = (savedPlan: ClassPlan) => {
+    if (!classReadiness(savedPlan, library).ready) return "Needs review";
     const nextClass = nextClassForPlan(savedPlan.id);
     return nextClass
       ? `Next class: ${classDateLabel(nextClass.date, true)} at ${nextClass.time}`
@@ -4273,6 +4318,7 @@ function Details({
   movement,
   plan,
   initialPhase,
+  initialRound,
   planning,
   favourite,
   back,
@@ -4284,6 +4330,7 @@ function Details({
   movement: LibraryMovement;
   plan: ClassPlan;
   initialPhase?: Phase;
+  initialRound?: number;
   planning: boolean;
   favourite: boolean;
   back: () => void;
@@ -4295,12 +4342,21 @@ function Details({
   const { confirmAction } = useAppDialog();
   const [phase, setPhase] = useState<Phase>(initialPhase ?? movement.phases?.[0] ?? "Main");
   const [selectedSide, setSide] = useState<SideSelection>("both");
-  const remaining = phaseRemaining(plan, phase);
-  const addition = movementAddition(plan, movement, phase);
+  const round = phase === "Main" ? initialRound : undefined;
+  const addition = movementAddition(plan, movement, phase, round, selectedSide);
+  const targetRound = addition?.round ?? round;
+  const remaining = targetRound ? reformerRoundRemaining(plan, targetRound) : phaseRemaining(plan, phase);
   const side = addition && addition.side !== "both" ? addition.side : selectedSide;
   const duration = addition?.side === "both" ? selectionDuration(movement, side) : addition?.seconds ?? 0;
   const compatibility = planning ? movementCompatibility(plan, movement, phase) : [];
   const planIssue = compatibility[0];
+  const reformer = classTypeForEquipment(plan.brief.equipment) === "Reformer";
+  const exceedsTime = reformer && duration > remaining;
+  const addIssue = !addition
+    ? hasReformerRounds(plan) && phase === "Main"
+      ? "This movement is already used or needs more time than the round has available."
+      : "This movement is already in the class."
+    : exceedsTime ? "There is not enough time left for this movement." : undefined;
   const confirmDeleteMovement = () =>
     confirmAction({
       title: "Delete movement?",
@@ -4433,11 +4489,11 @@ function Details({
                 </Pressable>
               ))}
             </View>
-            <Text style={s.sub}>{plan.brief.program} / {phase}</Text>
-            <Text style={planIssue || !addition ? s.planningWarning : s.sequenceNotice}>
-              {planIssue ? `${movement.name}: ${planIssue}` : !addition ? "This movement is already in the class." : remaining < duration
+            <Text style={s.sub}>{plan.brief.program} / {targetRound ? `Round ${targetRound}` : phase}</Text>
+            <Text style={planIssue || addIssue ? s.planningWarning : s.sequenceNotice}>
+              {planIssue ? `${movement.name}: ${planIssue}` : addIssue ?? (remaining < duration
                 ? `The app will adjust ${phase.toLowerCase()} timing to keep the phase on target.`
-                : `${fmt(remaining - duration)} remaining after this movement.`}
+                : `${fmt(remaining - duration)} remaining after this movement.`)}
             </Text>
           </>
         ) : null}
@@ -4446,7 +4502,7 @@ function Details({
         {planning && planIssue && movement.reviewStatus !== "needs-review" ? (
           <Text style={s.readinessError}>{movement.name}: {planIssue}</Text>
         ) : null}
-        {planning && !addition ? <Outline label="Back to Library" onPress={back} /> : <Main
+        {planning && addIssue ? <Outline label="Back to Library" onPress={back} /> : <Main
           label={movement.reviewStatus === "needs-review"
             ? "Review Movement"
             : planning ? remaining < duration ? "Add & Fit Phase" : "Add to Plan" : "Edit Movement"}
@@ -4747,6 +4803,7 @@ function Library({
   classType,
   setClassType,
   planningPhase,
+  planningRound,
   planningPlan,
   query,
   setQuery,
@@ -4766,6 +4823,7 @@ function Library({
   classType: ClassType;
   setClassType: (value: ClassType) => void;
   planningPhase?: Phase;
+  planningRound?: number;
   planningPlan: ClassPlan;
   query: string;
   setQuery: (query: string) => void;
@@ -4786,10 +4844,12 @@ function Library({
   const favouriteIds = useMemo(() => new Set(favourites), [favourites]);
   const visible = useMemo(() => {
     const needle = deferredQuery.trim().toLowerCase();
+    const needsRoundSpace = planningPhase === "Main" && hasReformerRounds(planningPlan);
     return movements.filter(
       (movement) =>
         classTypeForEquipment(movement.equipment) === classType &&
-        (!planningPhase || !movementCompatibility(planningPlan, movement, planningPhase).length) &&
+        (!planningPhase || (!movementCompatibility(planningPlan, movement, planningPhase).length &&
+          (!needsRoundSpace || Boolean(movementAddition(planningPlan, movement, planningPhase, planningRound))))) &&
         (filter === "All" ||
           (filter === "Favourites" && favouriteIds.has(movement.id)) ||
           (filter === "Needs review" && movement.reviewStatus === "needs-review") ||
@@ -4807,7 +4867,7 @@ function Library({
             movement.level,
           ].some((value) => value.toLowerCase().includes(needle))),
     );
-  }, [classType, deferredQuery, favouriteIds, filter, movements, planningPhase, planningPlan]);
+  }, [classType, deferredQuery, favouriteIds, filter, movements, planningPhase, planningRound, planningPlan]);
   const resetScroll = () => {
     restoreOffset.current = 0;
     scrollOffset.current = 0;
@@ -4830,7 +4890,8 @@ function Library({
         {back ? <Pressable onPress={back} accessibilityRole="button" accessibilityLabel="Back to class sequence" style={s.libraryBack}>
           <ArrowLeft size={22} color={C.ink} />
         </Pressable> : null}
-        <Text style={[s.headerTitle, s.flex]}>{planningPhase ? `Add to ${planningPhase.toLowerCase()}` : "Movement Library"}</Text>
+        <Text style={[s.headerTitle, s.flex]}>{planningRound ? `Add to Round ${planningRound}`
+          : planningPhase ? `Add to ${planningPhase.toLowerCase()}` : "Movement Library"}</Text>
         <View style={s.headerActions}>
           <Pressable
             onPress={openDeleted}
@@ -4855,7 +4916,9 @@ function Library({
           </Pressable>
         </View>
       </View>
-      {planningPhase ? <Text style={s.sub}>Movements for this phase and class level.</Text> : null}
+      {planningPhase ? <Text style={s.sub}>{planningRound
+        ? `${fmt(Math.max(0, reformerRoundRemaining(planningPlan, planningRound)))} available in this round.`
+        : "Movements for this phase and class level."}</Text> : null}
       {!planningPhase ? <ClassTypePicker value={classType} onChange={(value) => {
         resetScroll();
         setClassType(value);
@@ -6633,7 +6696,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
   useEffect(() => {
     setWideLayout(showLibraryPane || showPlansPane);
   }, [setWideLayout, showLibraryPane, showPlansPane]);
-  const [editorPhase, setEditorPhase] = useState<"All" | Phase>("All");
+  const [editorPhase, setEditorPhase] = useState<EditorFilter>("All");
   const [sessionResult, setSessionResult] = useState<SessionResult | null>(
     null,
   );
@@ -7583,13 +7646,18 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     setSequenceHistory((history) => history.slice(0, -1));
     setSequenceNotice("Last sequence change undone.");
   };
-  const addMovementToPlan = (movement: LibraryMovement, phase: Phase, side: SideSelection = "both") => {
+  const addMovementToPlan = (movement: LibraryMovement, phase: Phase, side: SideSelection = "both", round?: number) => {
     const issue = movementCompatibility(plan, movement, phase)[0];
     if (issue) {
       showAlert("Movement unavailable", `${movement.name}: ${issue}`);
       return;
     }
-    let movements = insertMovement(plan, movement, phase, `${movement.id}-${Crypto.randomUUID()}`, side);
+    const addition = movementAddition(plan, movement, phase, round, side);
+    if (!addition && phase === "Main" && hasReformerRounds(plan)) {
+      showAlert("Movement does not fit", "Choose an unused movement that fits the time left in the round.");
+      return;
+    }
+    let movements = insertMovement(plan, movement, phase, `${movement.id}-${Crypto.randomUUID()}`, side, round);
     if (movements === plan.movements) {
       showAlert("Movement already added", `${movement.name} is already in this class.`);
       return;
@@ -7603,8 +7671,9 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
       movements = fitted;
     }
     changeSequence(movements, undefined, () => {
-      setSequenceNotice(`${movement.name} added to ${phase.toLowerCase()}.`);
-      if (libraryPlanPhase) setEditorPhase(phase);
+      const target = addition?.round;
+      setSequenceNotice(`${movement.name} added to ${target ? `Round ${target}` : phase.toLowerCase()}.`);
+      if (libraryPlanPhase) setEditorPhase(target ? filterForRound(target) : phase);
       setLibraryPlanPhase(undefined);
       setScreen("editor");
     });
@@ -8762,6 +8831,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
   const calendarOffer = calendarOfferSlot
     ? <ClassCalendarOffer slot={calendarOfferSlot} dismiss={() => setCalendarOfferId(undefined)} />
     : null;
+  const libraryPlanRound = libraryPlanPhase === "Main" && hasReformerRounds(plan) ? roundFromFilter(editorPhase) : undefined;
   const renderLibrary = () => (
     <Library
       back={libraryPlanPhase ? () => {
@@ -8773,6 +8843,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
       classType={libraryPlanPhase ? classTypeForEquipment(plan.brief.equipment) : libraryClassType}
       setClassType={setLibraryClassType}
       planningPhase={libraryPlanPhase}
+      planningRound={libraryPlanRound}
       planningPlan={plan}
       query={libraryQuery}
       setQuery={setLibraryQuery}
@@ -9245,6 +9316,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
         {screen === "classes" ? (
           <Plans
             plan={draftPlan ?? plan}
+            library={libraryMovements}
             hasActiveDraft={Boolean(draftPlan)}
             savedPlans={savedPlans}
             schedule={schedule}
@@ -9307,7 +9379,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
             canUseBooking={canUseBooking}
             change={changeSequence}
             library={libraryMovements}
-            add={addMovementToPlan}
+            add={(movement, phase, round) => addMovementToPlan(movement, phase, "both", round)}
             reviewMovement={(movement, phase) => {
               setSelectedMovement(movement);
               setMovementToReview(movement);
@@ -9345,11 +9417,13 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
             movement={selectedMovement}
             plan={plan}
             initialPhase={libraryPlanPhase}
+            initialRound={libraryPlanRound}
             planning={Boolean(libraryPlanPhase)}
             favourite={favourites.includes(selectedMovement.id)}
             back={() => setScreen("library")}
             toggle={() => toggleFavourite(selectedMovement.id)}
-            add={(phase, side) => addMovementToPlan(selectedMovement, phase, side)}
+            add={(phase, side) => addMovementToPlan(selectedMovement, phase, side,
+              phase === "Main" ? libraryPlanRound : undefined)}
             review={() => {
               setMovementToReview(selectedMovement);
               setScreen("customMovement");

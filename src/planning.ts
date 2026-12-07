@@ -144,13 +144,33 @@ export const PHASES: Phase[] = ["Warm-up", "Main", "Cool-down"];
 export const phaseTarget = (phase: Phase, type: ClassType = "Mat") =>
   (phase === "Main" ? classDurationMinutes(type) - 10 : 5) * 60;
 export const reformerRoundSeconds = phaseTarget("Main", "Reformer") / 2;
+export const reformerRounds = [1, 2] as const;
+export const hasReformerRounds = (plan: ClassPlan) =>
+  classTypeForEquipment(plan.brief.equipment) === "Reformer" &&
+  plan.movements.some((move) => move.phase === "Main" && move.round !== undefined);
+export const reformerRoundRemaining = (plan: ClassPlan, round: number) =>
+  reformerRoundSeconds - plan.movements.reduce((sum, move) =>
+    sum + (move.phase === "Main" && move.round === round ? move.duration : 0), 0);
+export const repeatedReformerRoundMovements = (plan: ClassPlan) => {
+  if (!hasReformerRounds(plan)) return [];
+  const first = new Set(plan.movements.filter((move) => move.phase === "Main" && move.round === 1).map(movementSourceId));
+  const repeated = new Map<string, PlanMovement>();
+  for (const move of plan.movements) {
+    const source = movementSourceId(move);
+    if (move.phase === "Main" && move.round === 2 && first.has(source) && !repeated.has(source))
+      repeated.set(source, move);
+  }
+  return [...repeated.values()];
+};
 
 export const phaseTotal = (plan: ClassPlan, phase: Phase) =>
   plan.movements.reduce((sum, move) => sum + (move.phase === phase ? move.duration : 0), 0);
 export const phaseRemaining = (plan: ClassPlan, phase: Phase) =>
   phaseTarget(phase, classTypeForEquipment(plan.brief.equipment)) - phaseTotal(plan, phase);
 export const nextPlanningPhase = (plan: ClassPlan): Phase =>
-  PHASES.find((phase) => phaseRemaining(plan, phase) > 0) ?? "Cool-down";
+  PHASES.find((phase) => phaseRemaining(plan, phase) > 0 ||
+    (phase === "Main" && hasReformerRounds(plan) &&
+      reformerRounds.some((round) => reformerRoundRemaining(plan, round) !== 0))) ?? "Cool-down";
 export const planLevel = (plan: ClassPlan) => {
   if (plan.brief.level) return plan.brief.level;
   const program = plan.brief.program.toLowerCase();
@@ -292,18 +312,19 @@ const movementAdditionInRound = (plan: ClassPlan, movement: LibraryMovement, pha
   return null;
 };
 
-export const movementAddition = (plan: ClassPlan, movement: LibraryMovement, phase: Phase, round?: number) => {
-  const inPhase = plan.movements.filter((card) => card.phase === phase);
-  if (round !== undefined || !inPhase.some((card) => card.round))
-    return movementAdditionInRound(plan, movement, phase, round);
+export const movementAddition = (
+  plan: ClassPlan, movement: LibraryMovement, phase: Phase, round?: number, selection: SideSelection = "both",
+) => {
+  if (phase !== "Main" || (round === undefined && !hasReformerRounds(plan)))
+    return movementAdditionInRound(plan, movement, phase);
 
-  const rounds = [1, 2].map((number) => ({ number, count: inPhase.filter((card) => card.round === number).length }))
-    .sort((a, b) => a.count - b.count);
-  for (const { number, count } of rounds) {
+  const rounds = round === undefined ? [...reformerRounds].sort((a, b) =>
+    reformerRoundRemaining(plan, b) - reformerRoundRemaining(plan, a)) : [round];
+  for (const number of rounds) {
     const addition = movementAdditionInRound(plan, movement, phase, number);
     if (!addition) continue;
-    const length = addition.side === "both" && movement.sideMode === "paired" ? 2 : 1;
-    if (addition.side !== "both" || (count + length) * REFORMER_MOVEMENT_SECONDS <= reformerRoundSeconds)
+    const seconds = addition.side === "both" ? selectionDuration(movement, selection) : addition.seconds;
+    if (seconds <= reformerRoundRemaining(plan, number))
       return addition;
   }
   return null;
@@ -313,7 +334,7 @@ export const insertMovement = (
   plan: ClassPlan, movement: LibraryMovement, phase: Phase, id: string, selection: SideSelection = "both",
   round?: number,
 ) => {
-  const addition = movementAddition(plan, movement, phase, round);
+  const addition = movementAddition(plan, movement, phase, round, selection);
   if (!addition) return plan.movements;
   if (addition.side !== "both") selection = addition.side;
   const sides: (WorkingSide | undefined)[] = movement.sideMode === "paired"
@@ -424,8 +445,12 @@ export const sequenceWarnings = (movements: PlanMovement[]) => {
 };
 
 export const suggestMovements = (
-  plan: ClassPlan, library: LibraryMovement[], phase: Phase, remaining = phaseRemaining(plan, phase), round?: number,
+  plan: ClassPlan, library: LibraryMovement[], phase: Phase, timeLimit?: number, round?: number,
 ) => {
+  const splitMain = phase === "Main" && hasReformerRounds(plan);
+  const remaining = timeLimit ?? (splitMain
+    ? Math.max(...(round === undefined ? reformerRounds : [round]).map((number) => reformerRoundRemaining(plan, number)))
+    : phaseRemaining(plan, phase));
   if (remaining <= 0) return [];
   const levels = ["Beginner", "Intermediate", "Advanced"];
   const level = levels.indexOf(planLevel(plan));
@@ -443,7 +468,7 @@ export const suggestMovements = (
       (phase !== "Main" || !move.mainLevel || levels.indexOf(move.mainLevel) <= level) &&
       move.equipment.split(/[,/&+]/).every((item) =>
         ["none", "bodyweight"].includes(item.trim().toLowerCase()) || equipment.has(item.trim().toLowerCase())) &&
-      selectionDuration(move) <= remaining)
+      selectionDuration(move) <= remaining && (!splitMain || Boolean(movementAddition(plan, move, phase, round))))
     .filter((move) => plan.sequenceMode !== "manual" || !last ||
       positionGroup(move.position) === positionGroup(last.position) ||
       !phaseMoves.some((existing) => positionGroup(existing.position) === positionGroup(move.position)));
@@ -505,16 +530,18 @@ export const movementCompatibility = (plan: ClassPlan, source: LibraryMovement, 
 };
 
 export const inspectClassReadiness = (plan: ClassPlan, library: LibraryMovement[] = []) => {
-  const issues = new Map<string, { message: string; phase?: Phase; movementId?: string }>();
-  const addIssue = (message: string, phase?: Phase, movementId?: string) => {
-    if (!issues.has(message)) issues.set(message, { message, phase, movementId });
+  const issues = new Map<string, { message: string; phase?: Phase; movementId?: string; round?: number }>();
+  const addIssue = (message: string, phase?: Phase, movementId?: string, round?: number) => {
+    if (!issues.has(message)) issues.set(message, { message, phase, movementId, ...(round ? { round } : {}) });
   };
   const warnings = sequenceWarnings(plan.movements);
   if (warnings.includes("Phases are out of order.")) {
     addIssue("Put warm-up, main and cool-down in that order.");
     warnings.splice(warnings.indexOf("Phases are out of order."), 1);
   }
+  const splitMain = hasReformerRounds(plan);
   for (const phase of PHASES) {
+    if (phase === "Main" && splitMain) continue;
     const moves = plan.movements.filter((move) => move.phase === phase);
     if (!moves.length) addIssue(`${phase} has no movements.`, phase);
     else {
@@ -522,6 +549,18 @@ export const inspectClassReadiness = (plan: ClassPlan, library: LibraryMovement[
       if (Number.isFinite(difference) && difference !== 0)
         addIssue(`${phase} is ${timeLabel(Math.abs(difference))} ${difference > 0 ? "short" : "over target"}.`, phase);
     }
+  }
+  if (splitMain) {
+    for (const round of reformerRounds) {
+      const difference = reformerRoundRemaining(plan, round);
+      if (Number.isFinite(difference) && difference !== 0)
+        addIssue(`Round ${round} is ${timeLabel(Math.abs(difference))} ${difference > 0 ? "short" : "over target"}.`,
+          "Main", undefined, round);
+    }
+    if (plan.movements.some((move) => move.phase === "Main" && move.round !== 1 && move.round !== 2))
+      addIssue("Every main movement needs a round.", "Main");
+    for (const move of repeatedReformerRoundMovements(plan))
+      addIssue(`${move.title} appears in both rounds. Replace it in Round 2.`, "Main", move.id, 2);
   }
   const balanced = new Map<string, { name: string; phase: Phase; left: number[]; right: number[] }>();
   const reformer = classTypeForEquipment(plan.brief.equipment) === "Reformer";

@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import {
-  fillMissingPlanCues, fitPhaseTiming, insertMovement, mergeLibraryCatalog, movementSourceId, nextPlanningPhase,
+  fillMissingPlanCues, fitPhaseTiming, insertMovement, mergeLibraryCatalog, movementAddition, movementSourceId, nextPlanningPhase,
   orderMovementsByPosition, phaseRemaining, phaseTotal, positionGroup,
   sequenceForTeaching, sequenceWarnings, suggestMovements, updatePlanSequence,
   bookingMatchesPlan, classReadiness, inspectClassReadiness, movementCompatibility, planLevel, selectionDuration, sideLabel, syncMovementImage, workingSide, MOVEMENT_DURATION_SECONDS,
@@ -1133,6 +1133,46 @@ test("a depleted beginner library leaves the class short instead of recycling th
   assert(draft.movements.filter(move => move.round === 2).length < 20);
   assert(!hasRepeatedReformerRounds(draft));
   assert(!classReadiness(draft, library).ready);
+});
+
+test("Reformer readiness reports the round with a timing error or a repeated exercise", () => {
+  const library = [...reformerMovements, ...reformerReferenceMovements];
+  const draft = createCataloguePlan({ ...plan().brief, equipment: ["Reformer"], level: "Beginner" }, library, "check-rounds");
+  const first = draft.movements.find(move => move.round === 1 && !move.requiresPair);
+  const second = draft.movements.find(move => move.round === 2 && !move.requiresPair);
+  const unequal = { ...draft, movements: draft.movements.map(move => move === first ? { ...move, round: 2 } : move) };
+  assert.equal(phaseTotal(unequal, "Main"), 2400);
+  const { report, issues } = inspectClassReadiness(unequal, library);
+  assert.equal(report.ready, false);
+  assert.equal(nextPlanningPhase(unequal), "Main");
+  assert(issues.some(issue => issue.round === 1 && issue.message === "Round 1 is 1:00 short."));
+  assert(issues.some(issue => issue.round === 2 && issue.message === "Round 2 is 1:00 over target."));
+  const repeated = {
+    ...draft, status: "saved",
+    movements: draft.movements.map(move => move === second ? { ...first, id: second.id, round: 2 } : move),
+  };
+  const duplicate = inspectClassReadiness(repeated, library);
+  assert.equal(duplicate.report.ready, false);
+  assert(duplicate.issues.some(issue => issue.round === 2 && issue.movementId === second.id &&
+    issue.message.includes("appears in both rounds")));
+});
+
+test("the picker uses each Reformer round's remaining time and keeps paired sides together", () => {
+  const library = [...reformerMovements, ...reformerReferenceMovements];
+  const draft = createCataloguePlan({ ...plan().brief, equipment: ["Reformer"], level: "Beginner" }, library, "fit-rounds");
+  const removed = [1, 2].map(round => draft.movements.find(move => move.round === round && !move.requiresPair));
+  const short = { ...draft, movements: draft.movements.filter(move => !removed.includes(move)) };
+  const single = library.find(move => move.id === movementSourceId(removed[0]));
+  const paired = { ...library.find(move => move.id === "reformer-reference-96"), id: "custom-paired" };
+  assert.equal(phaseRemaining(short, "Main"), 120);
+  assert.deepEqual(suggestMovements(short, [single, paired], "Main").map(item => item.movement.id), [single.id]);
+  assert.deepEqual(suggestMovements(short, [single, paired], "Main", undefined, 2).map(item => item.movement.id), [single.id]);
+  assert.equal(insertMovement(short, paired, "Main", "both-sides", "both", 2), short.movements);
+  const movements = insertMovement(short, single, "Main", "round-two-single", "both", 2);
+  const added = movements.find(move => move.id === "round-two-single");
+  assert.equal(added?.round, 2);
+  assert.equal(added?.duration, 60);
+  assert.equal(movementAddition({ ...short, movements }, paired, "Main", 2), null);
 });
 
 test("mixed Mat and Reformer bookings use the duration of each class", () => {

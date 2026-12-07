@@ -1,6 +1,7 @@
 import {
   classTypeForEquipment, fitPhaseTiming, insertMovement, movementDurationSeconds, movementSourceId,
-  phaseRemaining, phaseTotal, planLevel, reformerRoundSeconds, selectionDuration, suggestMovements, workingSide,
+  phaseRemaining, phaseTotal, planLevel, reformerRounds, reformerRoundSeconds, repeatedReformerRoundMovements,
+  selectionDuration, suggestMovements, workingSide,
   type ClassPlan, type LibraryMovement, type Phase, type PlanBrief,
 } from "./planning.ts";
 
@@ -52,7 +53,7 @@ export const createCataloguePlan = (
   };
   for (const phase of phases) {
     if (buildMainRounds && phase === "Main") {
-      for (const round of [1, 2])
+      for (const round of reformerRounds)
         plan = fillCataloguePhase(plan, eligible, { phase, round, seconds: reformerRoundSeconds }, pick);
     } else {
       if (starterReformer && phase === "Warm-up") {
@@ -82,11 +83,7 @@ export const buildSecondReformerRound = (plan: ClassPlan, library: LibraryMoveme
     (choices) => ({ movement: choices[0], id: `${id}-${++count}` })).movements;
 };
 
-export const hasRepeatedReformerRounds = (plan: ClassPlan) => {
-  if (classTypeForEquipment(plan.brief.equipment) !== "Reformer") return false;
-  const firstRound = new Set(plan.movements.filter((move) => move.phase === "Main" && move.round === 1).map(movementSourceId));
-  return plan.movements.some((move) => move.phase === "Main" && move.round === 2 && firstRound.has(movementSourceId(move)));
-};
+export const hasRepeatedReformerRounds = (plan: ClassPlan) => repeatedReformerRoundMovements(plan).length > 0;
 
 const replacementContext = (plan: ClassPlan, index: number, library: LibraryMovement[]) => {
   const current = plan.movements[index];
