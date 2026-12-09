@@ -4,6 +4,8 @@ export type AuthLinkTokens = {
   type?: string;
 };
 
+export const APP_WEB_ORIGIN = "https://blush-bodies-production.up.railway.app";
+
 const authParameters = (url: string) => {
   const hash = url.includes("#") ? url.slice(url.indexOf("#") + 1) : "";
   const query = url.includes("?")
@@ -14,6 +16,14 @@ const authParameters = (url: string) => {
 
 export const isExpiredAuthLink = (url: string) =>
   authParameters(url).get("error_code") === "otp_expired";
+
+export const withoutAuthLinkParameters = (url: string) => {
+  const target = new URL(url);
+  for (const key of ["access_token", "refresh_token", "token_type", "type", "expires_at", "expires_in",
+    "error", "error_code", "error_description"]) target.searchParams.delete(key);
+  target.hash = "";
+  return target.href;
+};
 
 export const isNativeAuthCallback = (url: string) => {
   try {
@@ -28,7 +38,8 @@ export const isNativeAuthCallback = (url: string) => {
 
 export const authTokensFromUrl = (url: string): AuthLinkTokens | null => {
   try {
-    const parameters = authParameters(url);
+    if (hasAuthTokensInQuery(url)) return null;
+    const parameters = new URLSearchParams(new URL(url).hash.slice(1));
     const accessToken = parameters.get("access_token");
     const refreshToken = parameters.get("refresh_token");
     if (!accessToken || !refreshToken) return null;
@@ -42,13 +53,18 @@ export const authTokensFromUrl = (url: string): AuthLinkTokens | null => {
   }
 };
 
+export const hasAuthTokensInQuery = (url: string) => {
+  const query = new URL(url).searchParams;
+  return query.has("access_token") || query.has("refresh_token");
+};
+
 export const authRedirectUrl = (
   platform: "web" | "native",
   webOrigin?: string,
 ) =>
   platform === "web" && webOrigin
     ? `${webOrigin.replace(/\/$/, "")}/`
-    : "blushbodies://auth";
+    : `${APP_WEB_ORIGIN}/`;
 
 export const passwordResetErrorMessage = (error: unknown) => {
   const authError =

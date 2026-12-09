@@ -34,7 +34,7 @@ import { enqueueWorkspaceSave, readWorkspaceSync } from "../src/workspacePersist
 import { mergeWorkspace, sameWorkspaceValue } from "../src/workspaceMerge.ts";
 import {
   createWorkspaceBackupEnvelope, parseWorkspaceBackup,
-  safeBackupImageFileName, WorkspaceBackupError,
+  isSharedWorkspaceSnapshot, safeBackupImageFileName, WorkspaceBackupError,
 } from "../src/workspaceBackup.ts";
 import {
   isOwnedMovementImageUri, referencedMovementImageUris,
@@ -45,6 +45,7 @@ import {
   isExpiredAuthLink,
   isNativeAuthCallback,
   passwordResetErrorMessage,
+  withoutAuthLinkParameters,
 } from "../src/authLinks.ts";
 import { createSecureSessionStorage } from "../src/sessionStorage.ts";
 
@@ -242,7 +243,7 @@ test("keeping an edited movement also clears the competing deletion marker", () 
 });
 
 test("auth links use stable platform redirects and recover Supabase tokens", () => {
-  assert.equal(authRedirectUrl("native"), "blushbodies://auth");
+  assert.equal(authRedirectUrl("native"), "https://blush-bodies-production.up.railway.app/");
   assert.equal(
     authRedirectUrl("web", "https://example.com/"),
     "https://example.com/",
@@ -254,6 +255,8 @@ test("auth links use stable platform redirects and recover Supabase tokens", () 
     { accessToken: "access", refreshToken: "refresh", type: "recovery" },
   );
   assert.equal(authTokensFromUrl("blushbodies://auth?type=signup"), null);
+  assert.equal(authTokensFromUrl("https://example.com/?access_token=access&refresh_token=refresh&type=recovery"), null);
+  assert.equal(authTokensFromUrl("https://example.com/?access_token=access#access_token=access&refresh_token=refresh&type=recovery"), null);
   assert.equal(isExpiredAuthLink("blushbodies://auth?error_code=otp_expired"), true);
   assert.equal(isExpiredAuthLink("https://example.com/#error_code=otp_expired"), true);
   assert.equal(isExpiredAuthLink("https://example.com/#type=recovery"), false);
@@ -283,6 +286,29 @@ test("workspace backups round-trip only for the signed-in account", () => {
     parseWorkspaceBackup(raw, { email: "COACH@example.com", role: "instructor" }),
     workspace,
   );
+});
+
+test("a cloud backup follows the account across email changes", () => {
+  const account = { email: "coach@example.com", role: "instructor", authUserId: "original-account" };
+  const workspace = backupWorkspace({ account });
+  const raw = JSON.stringify(createWorkspaceBackupEnvelope(workspace));
+  assert.deepEqual(parseWorkspaceBackup(raw, { ...account, email: "new@example.com" }), workspace);
+  assert.throws(() => parseWorkspaceBackup(raw, { ...account, authUserId: "different-account" }),
+    (error) => error instanceof WorkspaceBackupError && error.code === "wrong-account");
+});
+
+test("shared snapshots accept a new workspace and validate existing planner records", () => {
+  const snapshot = backupWorkspace({ account: {} });
+  assert.equal(isSharedWorkspaceSnapshot({}), true);
+  assert.equal(isSharedWorkspaceSnapshot(snapshot), true);
+  assert.equal(isSharedWorkspaceSnapshot({ plan: snapshot.plan }), true);
+  assert.equal(isSharedWorkspaceSnapshot({ ...snapshot, schedule: [{ id: "unfinished" }] }), false);
+  assert.equal(isSharedWorkspaceSnapshot({ savedPlans: snapshot.savedPlans }), false);
+});
+
+test("a processed email link leaves the browser URL without auth data", () => {
+  assert.equal(withoutAuthLinkParameters("https://example.test/?view=home&refresh_token=test#type=recovery"),
+    "https://example.test/?view=home");
 });
 
 test("workspace backup validation rejects unreadable and unsupported files", () => {
@@ -369,6 +395,10 @@ test("movement image ownership is limited to the app image directory", () => {
     true,
   );
   assert.equal(isOwnedMovementImageUri(`${root}other/custom.jpg`, root), false);
+  assert.equal(isOwnedMovementImageUri(`${root}movement-images/restored-0-photo.webp`, root), true);
+  for (const fileName of ["", ".", "..", "album/photo.jpg", "photo%20copy.jpg", "photo.jpg#preview", "photo.jpg?copy=1"]) {
+    assert.equal(isOwnedMovementImageUri(`${root}movement-images/${fileName}`, root), false);
+  }
   assert.equal(isOwnedMovementImageUri("data:image/jpeg;base64,AA==", root), false);
   assert.equal(isOwnedMovementImageUri(`${root}movement-images/`, root), false);
 });

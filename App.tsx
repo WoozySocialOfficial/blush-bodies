@@ -25,7 +25,9 @@ import {
   saveRemoteWorkspaceState,
 } from "./src/remoteWorkspace";
 import {
+  createIsolatedAuth,
   deleteCurrentAccount,
+  sessionForAccount,
   signOutCurrentDevice,
   requireSupabase,
   supabase,
@@ -33,11 +35,15 @@ import {
   takeInitialWebAuthUrl,
 } from "./src/supabase";
 import {
+  APP_WEB_ORIGIN,
   authRedirectUrl,
   authTokensFromUrl,
+  hasAuthTokensInQuery,
   isExpiredAuthLink,
   isNativeAuthCallback,
   passwordResetErrorMessage,
+  withoutAuthLinkParameters,
+  type AuthLinkTokens,
 } from "./src/authLinks";
 import {
   isOwnedMovementImageUri,
@@ -198,7 +204,7 @@ type Screen =
   | "managePlan"
   | "dataSettings"
   | "changePassword";
-type Account = { name: string; email: string; role: Role; phone?: string };
+type Account = { name: string; email: string; role: Role; phone?: string; authUserId?: string };
 type SessionResult = {
   startedAt: number;
   endedAt: number;
@@ -295,12 +301,14 @@ type WorkspaceBackupData = Omit<StoredAppData, "libraryMovements"> & {
 const LEGACY_STORAGE_KEY = "@blush-bodies/app-data-v1";
 const USER_STORAGE_PREFIX = "@blush-bodies/user-data-v2/";
 const WORKSPACE_RECOVERY_PREFIX = "@blush-bodies/workspace-recovery-v1/";
-const userStorageKey = (account: Pick<Account, "role" | "email">) =>
-  `${USER_STORAGE_PREFIX}${account.role}/${account.email.toLowerCase()}`;
+const workspaceAccountPath = (account: Pick<Account, "role" | "email" | "authUserId">) =>
+  `${account.role}/${account.authUserId ? `cloud/${account.authUserId}` : account.email.toLowerCase()}`;
+const userStorageKey = (account: Pick<Account, "role" | "email" | "authUserId">) =>
+  `${USER_STORAGE_PREFIX}${workspaceAccountPath(account)}`;
 const workspaceSyncKey = (key: string) => `${key}/cloud-sync`;
 const workspaceBaseKey = (key: string) => `${key}/cloud-base`;
-const preRestoreBackupKey = (account: Account) =>
-  `${WORKSPACE_RECOVERY_PREFIX}${account.role}/${account.email.toLowerCase()}/before-restore`;
+const workspaceRecoveryPrefix = (account: Account) => `${WORKSPACE_RECOVERY_PREFIX}${workspaceAccountPath(account)}/`;
+const preRestoreBackupKey = (account: Account) => `${workspaceRecoveryPrefix(account)}before-restore`;
 const workspaceRevisionConflict = (error: unknown) =>
   workspaceErrorMessage(error).includes("Workspace changed on another device");
 const legacyWalkthroughStorageKey = (account: Pick<Account, "role" | "email">) =>
@@ -316,7 +324,6 @@ const currentAuthRedirectUrl = () => {
     location?.origin,
   );
 };
-const APP_WEB_ORIGIN = "https://blush-bodies-production.up.railway.app";
 const APP_CONTACT_EMAIL = "app@blushbodies.com";
 const openPublicPage = (page: "privacy" | "support") => {
   const origin = Platform.OS === "web" && typeof window !== "undefined"
@@ -750,7 +757,7 @@ const createPlan = (brief: PlanBrief, library = initialLibrary): ClassPlan =>
 
 const deleteOwnedMovementImage = async (imageUri: string | undefined) => {
   if (!isOwnedMovementImageUri(imageUri, FileSystem.documentDirectory)) return;
-  await FileSystem.deleteAsync(imageUri!, { idempotent: true }).catch(
+  await FileSystem.deleteAsync(imageUri, { idempotent: true }).catch(
     () => undefined,
   );
 };
@@ -1681,6 +1688,9 @@ function PasswordResetRequest({
               ? `A reset link is sent only if ${requestedEmail} belongs to a Blush Bodies account.`
               : "Enter the email address you used to sign up."}
           </Text>
+          {requestedEmail && Platform.OS !== "web" ? (
+            <Text style={s.sub}>Open the link in your browser, then sign in here with your new password.</Text>
+          ) : null}
         </View>
         <View style={s.form}>
           {requestedEmail ? (
@@ -1737,9 +1747,11 @@ function PasswordResetRequest({
 function RecoveryPasswordReset({
   back,
   complete,
+  email,
 }: {
   back: () => void;
   complete: (password: string) => Promise<string | null>;
+  email: string;
 }) {
   const [password, setPassword] = useState("");
   const [confirmation, setConfirmation] = useState("");
@@ -1771,7 +1783,7 @@ function RecoveryPasswordReset({
         contentContainerStyle={s.signin}
         keyboardShouldPersistTaps="handled"
       >
-        <Pressable accessibilityRole="button" accessibilityLabel="Go back" onPress={back}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Go back" onPress={back} disabled={submitting}>
           <ArrowLeft size={22} color={C.muted} />
         </Pressable>
         <View style={s.signinBrand}>
@@ -1780,6 +1792,7 @@ function RecoveryPasswordReset({
         </View>
         <View style={s.signinCopy}>
           <Text style={s.signinTitle}>Choose a new password</Text>
+          <Text style={s.sub}>{email}</Text>
           <Text style={s.sub}>
             Your recovery link has been verified. Set the password you will use
             to sign in from now on.
@@ -5770,12 +5783,14 @@ function ChangePassword({
         setError(message);
         return;
       }
-      showAlert(
-        "Password updated",
-        "Use your new password the next time you sign in.",
-        [{ text: "Done", onPress: back }],
-        Check,
-      );
+      if (!supabaseConfigured) {
+        showAlert(
+          "Password updated",
+          "Use your new password the next time you sign in.",
+          [{ text: "Done", onPress: back }],
+          Check,
+        );
+      }
     } finally {
       setSubmitting(false);
     }
@@ -5878,13 +5893,15 @@ function DataSettings({
   previousBackup?: () => Promise<void>;
   restoreBackup: () => Promise<void>;
   reset: () => void;
-  deleteAccount?: () => Promise<string | null>;
+  deleteAccount?: (password: string) => Promise<string | null>;
   sharedWorkspace: boolean;
 }) {
   const { confirmAction } = useAppDialog();
   const [backingUp, setBackingUp] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [deletePassword, setDeletePassword] = useState("");
   const [deleteError, setDeleteError] = useState("");
   const confirmReset = () => confirmAction({
     title: sharedWorkspace ? "Clear local cache?" : "Permanently delete your account?",
@@ -5896,22 +5913,22 @@ function DataSettings({
     Icon: Trash2,
     destructive: true,
   });
-  const confirmDelete = () => {
-    if (!deleteAccount || deleting || backingUp || restoring) return;
-    confirmAction({
-      title: "Permanently delete your account?",
-      message: "Your Blush Bodies account and private workspaces will be permanently deleted. Shared workspaces will stay available to their remaining instructors.",
-      confirmText: "Delete Account",
-      onConfirm: () => {
-        setDeleting(true);
-        setDeleteError("");
-        void deleteAccount()
-          .then((message) => setDeleteError(message ?? ""))
-          .finally(() => setDeleting(false));
-      },
-      Icon: Trash2,
-      destructive: true,
-    });
+  const confirmDelete = async () => {
+    if (!deleteAccount || !deletePassword || deleting || backingUp || restoring) return;
+    setDeleting(true);
+    setDeleteError("");
+    setDeletePassword("");
+    try {
+      setDeleteError((await deleteAccount(deletePassword)) ?? "");
+    } finally {
+      setDeleting(false);
+    }
+  };
+  const cancelDelete = () => {
+    if (deleting) return;
+    setConfirmingDelete(false);
+    setDeletePassword("");
+    setDeleteError("");
   };
   const counts = [
     [savedPlans, "Saved plans"],
@@ -6006,15 +6023,64 @@ function DataSettings({
           <Text style={s.group}>DELETE ACCOUNT</Text>
           <Pressable
             accessibilityRole="button"
-            disabled={deleting || backingUp || restoring}
-            onPress={confirmDelete}
-            style={[s.dangerAction, deleting && s.actionDisabled]}
+            disabled={backingUp || restoring}
+            onPress={() => setConfirmingDelete(true)}
+            style={s.dangerAction}
           >
             <Trash2 size={19} color="#A34848" />
-            <Text style={s.dangerText}>{deleting ? "Deleting Account..." : "Delete Account"}</Text>
+            <Text style={s.dangerText}>Delete Account</Text>
           </Pressable>
-          {deleteError ? (
-            <Text style={s.formError} accessibilityLiveRegion="polite">{deleteError}</Text>
+          {confirmingDelete ? (
+            <Modal transparent animationType="fade" onRequestClose={cancelDelete}>
+              <View style={[s.choiceBackdrop, s.confirmationBackdrop]}>
+                <ScrollView
+                  style={s.confirmationCard}
+                  contentContainerStyle={s.confirmationContent}
+                  onAccessibilityEscape={cancelDelete}
+                  accessibilityViewIsModal
+                  keyboardShouldPersistTaps="handled"
+                  bounces={false}
+                >
+                  <View style={s.confirmationIcon}>
+                    <Trash2 size={21} color="#A34848" />
+                  </View>
+                  <Text accessibilityRole="header" style={s.headerTitle}>Permanently delete your account?</Text>
+                  <Text style={s.confirmationCopy}>
+                    Your account and private workspaces will be deleted. Shared workspaces will stay available to their remaining instructors.
+                  </Text>
+                  <View style={s.form}>
+                    <Text style={s.label}>CURRENT PASSWORD</Text>
+                    <TextInput
+                      accessibilityLabel="Current password"
+                      value={deletePassword}
+                      onChangeText={(password) => {
+                        setDeletePassword(password);
+                        setDeleteError("");
+                      }}
+                      editable={!deleting}
+                      secureTextEntry
+                      autoCapitalize="none"
+                      autoComplete="current-password"
+                      textContentType="password"
+                      maxLength={PASSWORD_MAX_LENGTH}
+                      style={s.formInput}
+                    />
+                    {deleteError ? (
+                      <Text style={s.formError} accessibilityLiveRegion="polite">{deleteError}</Text>
+                    ) : null}
+                    <Pressable
+                      accessibilityRole="button"
+                      disabled={deleting || !deletePassword}
+                      onPress={() => void confirmDelete()}
+                      style={[s.main, s.confirmationDestructive, (deleting || !deletePassword) && s.disabled]}
+                    >
+                      <Text style={s.mainText}>{deleting ? "Deleting Account..." : "Delete Account"}</Text>
+                    </Pressable>
+                    {deleting ? null : <Outline label="Cancel" onPress={cancelDelete} />}
+                  </View>
+                </ScrollView>
+              </View>
+            </Modal>
           ) : null}
         </>
       ) : null}
@@ -6794,6 +6860,8 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
   const [authReady, setAuthReady] = useState(!supabaseConfigured);
   const [signInNotice, setSignInNotice] = useState<SignInNotice>();
   const [resetEmail, setResetEmail] = useState("");
+  const [recoveryEmail, setRecoveryEmail] = useState("");
+  const recoveryAuth = useRef<ReturnType<typeof createIsolatedAuth> | null>(null);
   const [saveStatus, setSaveStatus] = useState<"saved" | "saving" | "error">(
     "saved",
   );
@@ -6817,6 +6885,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     return () => { active = false; };
   }, [screen, account]);
   const latestStoredData = useRef<StoredAppData | null>(null);
+  const workspaceAccountConnection = useRef<{ userId: string } | null>(null);
   const remoteWorkspaceId = useRef<string | null>(null);
   const remoteWorkspaceRevision = useRef(0);
   const remoteWorkspaceBase = useRef<WorkspaceBase | null>(null);
@@ -6908,6 +6977,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     setWorkspaceOperationLabel(label);
     const key = userStorageKey(account);
     const workspaceId = remoteWorkspaceId.current;
+    const connection = workspaceAccountConnection.current;
     const hadPendingSave = workspaceSaveTimer.current !== null;
     if (workspaceSaveTimer.current) clearTimeout(workspaceSaveTimer.current);
     workspaceSaveTimer.current = null;
@@ -6915,10 +6985,11 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     try {
       await saveChain.current;
       const current = latestStoredData.current ?? storedData();
-      if (key !== userStorageKey(current.account) || workspaceId !== remoteWorkspaceId.current)
+      if (key !== userStorageKey(current.account) || workspaceId !== remoteWorkspaceId.current ||
+          connection !== workspaceAccountConnection.current)
         throw new Error("The workspace connection changed. Open your workspace and try again.");
       const next = await prepare(current);
-      if (workspaceId !== remoteWorkspaceId.current)
+      if (workspaceId !== remoteWorkspaceId.current || connection !== workspaceAccountConnection.current)
         throw new Error("The workspace connection changed. Open your workspace and try again.");
       const pending = Boolean(workspaceId && !matchesSyncedWorkspace(next, workspaceId, key));
       if (workspaceId && (pending || !skipSyncedCacheWrite)) {
@@ -6955,8 +7026,11 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
   ) => {
     const generation = ++saveGeneration.current;
     const workspaceId = remoteWorkspaceId.current;
+    const connection = workspaceAccountConnection.current;
+    const isCurrentWorkspace = () => workspaceId === remoteWorkspaceId.current &&
+      connection === workspaceAccountConnection.current;
     const writeWorkspace = async (storageKey: string, value: string) => {
-      if (!workspaceId || workspaceId !== remoteWorkspaceId.current) {
+      if (!workspaceId || !connection || !isCurrentWorkspace()) {
         await AsyncStorage.setItem(storageKey, value);
         return;
       }
@@ -6971,14 +7045,14 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
       if (!resolution && !syncReview && saveStatus !== "error" &&
           matchesSyncedWorkspace(candidate, workspaceId, storageKey)) return;
       const reconcile = async (online: StoredAppData, onlineRevision: number, choices?: WorkspaceChoices) => {
-        if (remoteWorkspaceId.current !== workspaceId) throw new Error("The workspace changed.");
+        if (!isCurrentWorkspace()) throw new Error("The workspace changed.");
         const local = currentData();
         const base = remoteWorkspaceBase.current;
         const result = mergeWorkspace(base?.workspaceId === workspaceId && base.revision === revision
           ? base.data : undefined, local, online, choices);
         if (result.conflicts.length) {
           await writeCache(local, revision, true);
-          if (remoteWorkspaceId.current === workspaceId) {
+          if (isCurrentWorkspace()) {
             setSyncReview({ revision: onlineRevision, online, conflicts: result.conflicts });
             const timeTaken = result.conflicts.some((item) => item.bookingTime);
             if (timeTaken) setSyncReviewOpen(true);
@@ -7004,13 +7078,13 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
         for (let attempt = 0; ; attempt++) {
           await writeCache(candidate, revision, true);
           cachedLocally = true;
-          if (remoteWorkspaceId.current !== workspaceId) return;
+          if (!isCurrentWorkspace()) return;
           try {
-            revision = await saveRemoteWorkspaceState(workspaceId, revision, candidate);
+            revision = await saveRemoteWorkspaceState(workspaceId, revision, candidate, connection.userId);
             break;
           } catch (error) {
             if (attempt >= 2 || !workspaceRevisionConflict(error)) throw error;
-            const remote = await loadRemoteWorkspaceState<Partial<StoredAppData>>(workspaceId);
+            const remote = await loadRemoteWorkspaceState<Partial<StoredAppData>>(workspaceId, connection.userId);
             const local = currentData();
             await reconcile(normalizeWorkspace(remote.data, local.account, local.plan), remote.revision);
           }
@@ -7022,7 +7096,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
             : "Could not save on this device. Keep the app open while saving retries.");
         throw error;
       }
-      if (remoteWorkspaceId.current === workspaceId) {
+      if (isCurrentWorkspace()) {
         remoteWorkspaceRevision.current = revision;
         remoteWorkspaceBase.current = { workspaceId, revision, data: candidate };
         const latest = currentData();
@@ -7055,7 +7129,8 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
   const refreshWorkspace = useEffectEvent(async () => {
     const current = latestStoredData.current;
     const workspaceId = remoteWorkspaceId.current;
-    if (!signedIn || !current || !workspaceId || workspaceRefresh.current || syncReview ||
+    const connection = workspaceAccountConnection.current;
+    if (!signedIn || !current || !workspaceId || !connection || workspaceRefresh.current || syncReview ||
         localWorkspaceOperation.current || accountDeletionInProgress.current ||
         workspaceSaveTimer.current || saveStatus === "saving") return;
     if (Platform.OS === "web" ? document.visibilityState === "hidden" || !navigator.onLine
@@ -7074,11 +7149,12 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     workspaceRefresh.current = request;
     const timeout = setTimeout(() => request.abort(), WORKSPACE_REFRESH_TIMEOUT_MS);
     const canApply = () => !request.signal.aborted && workspaceRefresh.current === request &&
+      workspaceAccountConnection.current === connection &&
       remoteWorkspaceId.current === workspaceId && remoteWorkspaceRevision.current === revision &&
       saveGeneration.current === generation && latestStoredData.current === current &&
       !localWorkspaceOperation.current && !accountDeletionInProgress.current;
     try {
-      const remote = await loadRemoteWorkspaceUpdate<Partial<StoredAppData>>(workspaceId, revision, request.signal);
+      const remote = await loadRemoteWorkspaceUpdate<Partial<StoredAppData>>(workspaceId, revision, connection.userId, request.signal);
       clearTimeout(timeout);
       if (!remote || remote.revision <= revision || !canApply()) return;
       const task = saveChain.current.then(async () => {
@@ -7957,7 +8033,9 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     });
   };
   const normalizeWorkspace = (stored: Partial<StoredAppData>, owner: Account, fallbackPlan?: ClassPlan): StoredAppData => {
-    const ownProfile = stored.account?.email?.toLowerCase() === owner.email.toLowerCase() ? stored.account : undefined;
+    const ownProfile = stored.account && (stored.account.authUserId
+      ? stored.account.authUserId === owner.authUserId
+      : stored.account.email?.toLowerCase() === owner.email.toLowerCase()) ? stored.account : undefined;
     const removedIds = stored.deletedMovementIds ?? [];
     const library = mergeLibraryCatalog(initialLibrary, stored.libraryMovements ?? [], removedIds, retiredMovementIds);
     let currentPlan = stored.plan ? fillMissingPlanCues(stored.plan, library) : fallbackPlan ?? createDefaultPlan(library);
@@ -8025,7 +8103,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     if (changed("favourites")) setFavourites(next.favourites);
     if (changed("instructorPreferences")) setInstructorPreferences(next.instructorPreferences);
   };
-  const loadWorkspace = async (owner: Account) => {
+  const loadWorkspace = async (owner: Account, isCurrent = () => true) => {
     setCalendarOfferId(undefined);
     setEditorPhase("All");
     setSequenceHistory([]);
@@ -8040,6 +8118,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     const key = userStorageKey(owner);
     const pending = readPendingBrowserWorkspace(key);
     const raw = pending?.local ?? await AsyncStorage.getItem(key);
+    if (!isCurrent()) return;
     if (!raw) {
       resetWorkspace(owner);
       return;
@@ -8052,9 +8131,10 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
       applyWorkspaceData(normalizeWorkspace(stored, owner));
     } catch {
       await AsyncStorage.setItem(
-        `${WORKSPACE_RECOVERY_PREFIX}${owner.role}/${owner.email.toLowerCase()}/${Date.now()}`,
+        `${workspaceRecoveryPrefix(owner)}${Date.now()}`,
         raw,
       ).catch(() => undefined);
+      if (!isCurrent()) return;
       resetWorkspace(owner);
       showAlert(
         "Workspace recovered",
@@ -8063,10 +8143,14 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     }
   };
   const connectRemoteAccount = async (user: {
+    id: string;
     email?: string | null;
     user_metadata?: Record<string, unknown>;
   }) => {
     if (!user.email) throw new Error("The signed-in account has no email address.");
+    const connection = { userId: user.id };
+    workspaceAccountConnection.current = connection;
+    const isCurrent = () => workspaceAccountConnection.current === connection;
     const fullName = user.user_metadata?.full_name;
     const owner: Account = {
       name:
@@ -8075,37 +8159,66 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
           : user.email.split("@")[0],
       email: user.email.toLowerCase(),
       role: "instructor",
+      authUserId: user.id,
     };
     const key = userStorageKey(owner);
     const syncKey = workspaceSyncKey(key);
-    const tabPending = readPendingBrowserWorkspace(key);
-    const [local, syncValue, baseValue] = tabPending ? [tabPending.local, tabPending.sync, tabPending.base]
-      : await Promise.all([
-        AsyncStorage.getItem(key), AsyncStorage.getItem(syncKey), AsyncStorage.getItem(workspaceBaseKey(key)),
+    const readCache = async (storageKey: string) => {
+      const pending = readPendingBrowserWorkspace(storageKey);
+      return pending ? [pending.local, pending.sync, pending.base] : Promise.all([
+        AsyncStorage.getItem(storageKey), AsyncStorage.getItem(workspaceSyncKey(storageKey)),
+        AsyncStorage.getItem(workspaceBaseKey(storageKey)),
       ]);
-    const cached = readWorkspaceSync(syncValue);
-    let savedBase: WorkspaceBase | undefined;
-    try {
-      const record = baseValue ? JSON.parse(baseValue) as Partial<WorkspaceBase> : null;
-      if (record?.data && record.workspaceId === cached?.workspaceId && record.revision === cached?.revision &&
-          Array.isArray(record.data.savedPlans) && Array.isArray(record.data.schedule))
-        savedBase = { workspaceId: record.workspaceId!, revision: record.revision!, data: normalizeWorkspace(record.data, owner) };
-    } catch {
-      // Older or incomplete caches can still be reconciled with a manual comparison.
-    }
+    };
+    const [storedLocal, syncValue, storedBase] = await readCache(key);
+    if (!isCurrent()) return;
+    let local = storedLocal;
+    let baseValue = storedBase;
+    let cached = readWorkspaceSync(syncValue);
+    const readSavedBase = () => {
+      try {
+        const record = baseValue ? JSON.parse(baseValue) as Partial<WorkspaceBase> : null;
+        if (record?.data && record.workspaceId === cached?.workspaceId && record.revision === cached?.revision &&
+            Array.isArray(record.data.savedPlans) && Array.isArray(record.data.schedule))
+          return { workspaceId: record.workspaceId!, revision: record.revision!, data: normalizeWorkspace(record.data, owner) };
+      } catch {
+        // Older or incomplete caches can still be reconciled with a manual comparison.
+      }
+    };
     remoteWorkspaceBase.current = null;
     setSyncReview(null);
     setSyncReviewOpen(false);
     remoteWorkspaceHydrated.current = "saved";
     try {
-      const [workspace] = await listRemoteWorkspaces();
+      const [workspace] = await listRemoteWorkspaces(user.id);
       if (!workspace) throw new Error("Your account does not have an available workspace.");
-      const remote = await loadRemoteWorkspaceState<Partial<StoredAppData>>(workspace.id);
+      const remote = await loadRemoteWorkspaceState<Partial<StoredAppData>>(workspace.id, user.id);
+      if (!isCurrent()) return;
+      if (!local) {
+        // Link older email-based edits only after Supabase confirms this workspace.
+        const legacyKey = userStorageKey({ ...owner, authUserId: undefined });
+        const [legacyLocal, legacySync, legacyBase] = await readCache(legacyKey);
+        if (!isCurrent()) return;
+        const legacyMetadata = readWorkspaceSync(legacySync);
+        if (legacyLocal && legacySync && legacyMetadata?.workspaceId === workspace.id && legacyMetadata.pending) {
+          await AsyncStorage.multiSet([[key, legacyLocal], [syncKey, legacySync], [workspaceBaseKey(key), legacyBase ?? ""]]);
+          local = legacyLocal;
+          cached = legacyMetadata;
+          baseValue = legacyBase;
+          const pending = readPendingBrowserWorkspace(legacyKey);
+          if (pending?.local === legacyLocal && pending.sync === legacySync)
+            savePendingBrowserWorkspace(legacyKey);
+          const [oldLocal, oldSync] = await AsyncStorage.multiGet([legacyKey, workspaceSyncKey(legacyKey)]);
+          if (oldLocal[1] === legacyLocal && oldSync[1] === legacySync)
+            await AsyncStorage.multiRemove([legacyKey, workspaceSyncKey(legacyKey), workspaceBaseKey(legacyKey)]).catch(() => undefined);
+        }
+      }
+      if (!isCurrent()) return;
       remoteWorkspaceId.current = workspace.id;
       remoteWorkspaceRevision.current = remote.revision;
       if (local && cached?.workspaceId === workspace.id && cached.pending) {
         remoteWorkspaceRevision.current = cached.revision;
-        remoteWorkspaceBase.current = savedBase ?? (remote.revision === cached.revision
+        remoteWorkspaceBase.current = readSavedBase() ?? (remote.revision === cached.revision
           ? { workspaceId: workspace.id, revision: remote.revision, data: normalizeWorkspace(remote.data, owner) }
           : null);
         remoteWorkspaceHydrated.current = "error";
@@ -8116,19 +8229,20 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
         savePendingBrowserWorkspace(key);
         if (local && cached?.pending) {
           await AsyncStorage.setItem(
-            `${WORKSPACE_RECOVERY_PREFIX}${owner.role}/${owner.email}/${Date.now()}`, local,
+            `${workspaceRecoveryPrefix(owner)}${Date.now()}`, local,
           );
         }
-        const remoteHasData = remote.data?.account && remote.data?.plan;
-        const initial = remoteHasData ? remote.data
-          : local && !cached ? JSON.parse(local) as StoredAppData : freshWorkspaceData(owner);
+        const remoteHasData = Boolean(remote.data.plan);
+        const initial = remoteHasData ? remote.data : freshWorkspaceData(owner);
         await AsyncStorage.multiSet([
           [key, JSON.stringify(initial)],
           [syncKey, JSON.stringify({ workspaceId: workspace.id, revision: remote.revision, pending: !remoteHasData })],
         ]);
+        if (!isCurrent()) return;
         if (!remoteHasData) {
           try {
-            const revision = await saveRemoteWorkspaceState(workspace.id, remote.revision, initial);
+            const revision = await saveRemoteWorkspaceState(workspace.id, remote.revision, initial, user.id);
+            if (!isCurrent()) return;
             remoteWorkspaceRevision.current = revision;
             await AsyncStorage.setItem(syncKey, JSON.stringify({ workspaceId: workspace.id, revision, pending: false }));
           } catch (error) {
@@ -8139,8 +8253,10 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
         }
       }
     } catch (error) {
+      if (!isCurrent()) return;
       const offline = /fetch|network|timeout|temporarily unavailable|timed out/i.test(workspaceErrorMessage(error));
       if (!offline || !cached || !local) throw error;
+      const savedBase = readSavedBase();
       remoteWorkspaceId.current = cached.workspaceId;
       remoteWorkspaceRevision.current = cached.revision;
       remoteWorkspaceBase.current = savedBase ?? null;
@@ -8156,11 +8272,12 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
       remoteWorkspaceHydrated.current = !cached.pending && remoteWorkspaceBase.current ? "saved" : "error";
       if (cached.pending) setPersistenceError("Your offline edits will sync when your connection returns.");
     }
-    await loadWorkspace(owner);
+    await loadWorkspace(owner, isCurrent);
+    if (!isCurrent()) return;
     setSignInNotice(undefined);
     setSignedIn(true);
     setTab("home");
-    setScreen("home");
+    if (!recoveryAuth.current) setScreen("home");
   };
   const showUnavailableAuthLink = () => {
     setSignInNotice({
@@ -8170,6 +8287,28 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     });
     setScreen("signin");
   };
+  const openPasswordRecovery = async (tokens: AuthLinkTokens, isActive: () => boolean) => {
+    const auth = createIsolatedAuth();
+    recoveryAuth.current = auth;
+    const { data, error } = await auth.setSession({
+      access_token: tokens.accessToken,
+      refresh_token: tokens.refreshToken,
+    });
+    if (!isActive() || recoveryAuth.current !== auth) return;
+    if (error || !data.user?.email) {
+      recoveryAuth.current = null;
+      showUnavailableAuthLink();
+      return;
+    }
+    setRecoveryEmail(data.user.email);
+    setScreen("recoverPassword");
+  };
+  const closePasswordRecovery = () => {
+    const auth = recoveryAuth.current;
+    recoveryAuth.current = null;
+    setRecoveryEmail("");
+    if (auth) void auth.signOut({ scope: "local" }).catch(() => undefined);
+  };
   useEffect(() => {
     if (!supabaseConfigured || !supabase) return;
     let active = true;
@@ -8178,18 +8317,15 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
       .then(async ({ data, error }) => {
         if (!active) return;
         const url = takeInitialWebAuthUrl();
-        if (url && isExpiredAuthLink(url)) {
+        if (url && (isExpiredAuthLink(url) || hasAuthTokensInQuery(url))) {
+          window.history.replaceState(window.history.state, "", withoutAuthLinkParameters(url));
           showUnavailableAuthLink();
           return;
         }
-        const tokens = url ? authTokensFromUrl(url) : null;
-        if (tokens?.type === "recovery") {
-          // Only enter recovery for the session Supabase accepted from this link.
-          if (!error && data.session?.access_token === tokens.accessToken) {
-            setScreen("recoverPassword");
-          } else {
-            showUnavailableAuthLink();
-          }
+        const tokens = url && authTokensFromUrl(url);
+        if (url && tokens && tokens.type === "recovery") {
+          window.history.replaceState(window.history.state, "", withoutAuthLinkParameters(url));
+          await openPasswordRecovery(tokens, () => active);
           return;
         }
         if (error) throw error;
@@ -8204,15 +8340,16 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
       .finally(() => {
         if (active) setAuthReady(true);
       });
-    const { data: authListener } = supabase.auth.onAuthStateChange((event) => {
-      if (event === "PASSWORD_RECOVERY") {
-        setScreen("recoverPassword");
-        return;
-      }
-      if (event !== "SIGNED_OUT") return;
+    const { data: authListener } = supabase.auth.onAuthStateChange((event, session) => {
+      const activeUser = workspaceAccountConnection.current?.userId;
+      const changedUser = activeUser && session?.user.id && activeUser !== session.user.id;
+      if (event !== "SIGNED_OUT" && !changedUser) return;
       clearActiveWorkspace();
-      setSignInNotice(undefined);
-      setScreen("welcome");
+      setSignInNotice(changedUser ? {
+        title: "Sign-in changed",
+        message: "Another account signed in on this browser. Sign in again to open your workspace.",
+      } : undefined);
+      if (!recoveryAuth.current) setScreen(changedUser ? "signin" : "welcome");
     });
     return () => {
       active = false;
@@ -8231,13 +8368,16 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
       }
       const tokens = authTokensFromUrl(url);
       if (!tokens) return;
+      if (tokens.type === "recovery") {
+        await openPasswordRecovery(tokens, () => active);
+        return;
+      }
       const { error } = await client.auth.setSession({
         access_token: tokens.accessToken,
         refresh_token: tokens.refreshToken,
       });
       if (!active) return;
       if (error) showUnavailableAuthLink();
-      else if (tokens.type === "recovery") setScreen("recoverPassword");
       else setScreen("signin");
     };
     void Linking.getInitialURL().then(openAuthLink);
@@ -8338,7 +8478,9 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
         if (!data.session || !data.user) {
           setSignInNotice({
             title: "Confirm your email",
-            message: "Open the verification email from Blush Bodies to finish signing up, then sign in.",
+            message: Platform.OS === "web"
+              ? "Open the verification email from Blush Bodies to finish signing up, then sign in."
+              : "Open the verification link in your browser, then return here to sign in.",
             email: newAccount.email,
             verification: true,
           });
@@ -8381,14 +8523,33 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     if (passwordError) return passwordError;
     try {
       if (supabaseConfigured) {
-        const client = requireSupabase();
-        const { error: verificationError } = await client.auth.signInWithPassword({
-          email: account.email,
-          password: currentPassword,
-        });
-        if (verificationError) return "The current password is incorrect.";
-        const { error } = await client.auth.updateUser({ password: newPassword });
-        return error?.message ?? null;
+        const session = await sessionForAccount(account.authUserId);
+        const auth = createIsolatedAuth();
+        try {
+          const { data: verified, error: verificationError } = await auth.signInWithPassword({
+            email: account.email,
+            password: currentPassword,
+          });
+          if (verificationError?.code === "invalid_credentials") return "The current password is incorrect.";
+          if (verificationError) return verificationError.message;
+          if (verified.user?.id !== session.user.id) return "Sign in again to change your password.";
+          await persistWorkspaceChange("Saving your workspace…", (current) => current, () => undefined, true);
+          const { error } = await auth.updateUser({ current_password: currentPassword, password: newPassword });
+          if (error) return error.message;
+        } finally {
+          void auth.signOut({ scope: "local" }).catch(() => undefined);
+        }
+        if (workspaceAccountConnection.current?.userId === session.user.id) {
+          await signOutCurrentDevice(session.user.id).catch(() => undefined);
+          clearActiveWorkspace();
+          setSignInNotice({
+            title: "Password updated",
+            message: "Sign in with your new password to open your workspace.",
+            email: account.email,
+          });
+          setScreen("signin");
+        }
+        return null;
       }
       const credentials = await readCredentials();
       const credentialIndex = credentials.findIndex(
@@ -8439,18 +8600,35 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
   ): Promise<string | null> => {
     const passwordError = passwordValidationError(password);
     if (passwordError) return passwordError;
+    const recovery = recoveryAuth.current;
+    if (!recovery) return "The recovery link may have expired. Request a new link and try again.";
     try {
-      const client = requireSupabase();
-      const { data, error } = await client.auth.updateUser({ password });
-      if (error || !data.user)
+      const { data, error } = await recovery.updateUser({ password });
+      const recoveredUser = data.user;
+      if (error || !recoveredUser?.email)
         return error?.message ?? "The recovered account could not be updated.";
+      if (recoveryAuth.current !== recovery) return null;
+      closePasswordRecovery();
       try {
-        await connectRemoteAccount(data.user);
+        const { auth } = requireSupabase();
+        const { data: current } = await auth.getSession();
+        const currentUser = current.session?.user;
+        if (currentUser && currentUser.id !== recoveredUser.id) {
+          await connectRemoteAccount(currentUser);
+          showAlert("Password updated", `The password for ${recoveredUser.email} was updated.`, undefined, Check);
+          return null;
+        }
+        const { data: next, error: signInError } = await auth.signInWithPassword({
+          email: recoveredUser.email,
+          password,
+        });
+        if (signInError || next.user?.id !== recoveredUser.id) throw signInError ?? new Error("Sign in again.");
+        await connectRemoteAccount(next.user);
       } catch {
         setSignInNotice({
           title: "Password updated",
           message: "Sign in with your new password to open your workspace.",
-          email: data.user.email,
+          email: recoveredUser.email,
         });
         setScreen("signin");
         return null;
@@ -8503,17 +8681,25 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
       await saveChain.current;
       if (supabaseConfigured) {
         const client = requireSupabase();
-        const { data, error } = await client.auth.updateUser({
-          email: nextAccount.email,
+        const session = await sessionForAccount(previous.authUserId);
+        const auth = createIsolatedAuth();
+        const { data: bound, error: sessionError } = await auth.setSession(session);
+        if (sessionError || !bound.session || bound.user?.id !== session.user.id)
+          return "Sign in again to update your account details.";
+        const email = nextAccount.email === previous.email ? undefined : nextAccount.email;
+        const { data, error } = await auth.updateUser({
+          email,
           data: { full_name: nextAccount.name },
-        });
+        }, { emailRedirectTo: currentAuthRedirectUrl() });
         if (error) return error.message;
-        if (!data.user) return "Account details could not be saved.";
+        if (!data.user || data.user.id !== session.user.id) return "Sign in again to update your account details.";
         const { error: profileError } = await client
           .from("profiles")
           .update({ full_name: nextAccount.name, updated_at: new Date().toISOString() })
+          .setHeader("Authorization", `Bearer ${bound.session.access_token}`)
           .eq("id", data.user.id);
         if (profileError) return profileError.message;
+        if (workspaceAccountConnection.current?.userId !== session.user.id) return null;
         const savedAccount: Account = {
           ...nextAccount,
           email: data.user.email?.toLowerCase() ?? previous.email,
@@ -8607,17 +8793,9 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     const libraryMovements = await Promise.all(
       workspace.libraryMovements.map(async (movement) => {
         const imageUri = movement.imageUri;
-        if (
-          !imageUri ||
-          imageUri.startsWith("data:") ||
-          !FileSystem.documentDirectory ||
-          !imageUri.startsWith(FileSystem.documentDirectory)
-        )
-          return movement;
+        if (!isOwnedMovementImageUri(imageUri, FileSystem.documentDirectory)) return movement;
         try {
-          const fileName =
-            imageUri.split("/").pop()?.split(/[?#]/)[0] ??
-            `${movement.id}.jpg`;
+          const fileName = imageUri.slice(imageUri.lastIndexOf("/") + 1);
           const base64 = await FileSystem.readAsStringAsync(imageUri, {
             encoding: FileSystem.EncodingType.Base64,
           });
@@ -8703,6 +8881,14 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     }
   };
   const restoreWorkspaceBackup = async () => {
+    const workspaceId = remoteWorkspaceId.current;
+    const connection = workspaceAccountConnection.current;
+    const storageKey = userStorageKey(account);
+    const isSameWorkspace = () => {
+      const current = latestStoredData.current;
+      return current && userStorageKey(current.account) === storageKey &&
+        workspaceId === remoteWorkspaceId.current && connection === workspaceAccountConnection.current;
+    };
     try {
       const selection = await DocumentPicker.getDocumentAsync({
         type: "application/json",
@@ -8719,12 +8905,14 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
         contents,
         account,
       );
+      if (!isSameWorkspace()) return;
       confirmAction({
         title: "Restore this backup?",
         message: `This file contains ${workspace.savedPlans.length} saved plans, ${workspace.schedule.length} bookings and ${workspace.sessionHistory.length} sessions. It will replace your current ${supabaseConfigured ? "synced" : "local"} workspace.`,
         confirmText: "Restore backup",
         destructive: true,
         onConfirm: () => {
+          if (!isSameWorkspace()) return;
           const stagedImages: string[] = [];
           void persistWorkspaceChange("Restoring your backup…", async (current) => {
             const restored = normalizeWorkspace(await restoreWorkspaceData(workspace, stagedImages), current.account);
@@ -8762,6 +8950,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     workspaceSaveTimer.current = null;
     workspaceRefresh.current?.abort();
     latestStoredData.current = null;
+    workspaceAccountConnection.current = null;
     remoteWorkspaceId.current = null;
     remoteWorkspaceRevision.current = 0;
     remoteWorkspaceBase.current = null;
@@ -8784,7 +8973,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     confirmed?: { workspaceId: string; revision: number },
   ) => {
     const key = userStorageKey(owner);
-    const recoveryPrefix = `${WORKSPACE_RECOVERY_PREFIX}${owner.role}/${owner.email.toLowerCase()}/`;
+    const recoveryPrefix = workspaceRecoveryPrefix(owner);
     const keys = await AsyncStorage.getAllKeys();
     if (confirmed) {
       // Another browser tab may have saved newer edits during sign-out.
@@ -8801,8 +8990,8 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
       ...keys.filter((item) => item.startsWith(recoveryPrefix)),
     ]);
   };
-  const deleteCloudAccount = async (): Promise<string | null> => {
-    if (accountDeletionInProgress.current) return null;
+  const deleteCloudAccount = async (password: string): Promise<string | null> => {
+    if (accountDeletionInProgress.current) return "Account deletion is already in progress.";
     accountDeletionInProgress.current = true;
     try {
       const pendingSave = workspaceSaveTimer.current;
@@ -8813,12 +9002,25 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
         if (latest) void queueWorkspaceSave(latest).catch(() => undefined);
       }
       await saveChain.current;
-      await deleteCurrentAccount();
-      clearActiveWorkspace();
+      const session = await sessionForAccount(account.authUserId);
+      const auth = createIsolatedAuth();
+      try {
+        const { data, error } = await auth.signInWithPassword({ email: account.email, password });
+        if (error?.code === "invalid_credentials") return "The current password is incorrect.";
+        if (error?.status === 429) return "Too many attempts. Wait a moment and try again.";
+        if (error || !data.session || data.user?.id !== session.user.id)
+          return "Your password could not be confirmed. Try again.";
+        await deleteCurrentAccount(data.session.access_token);
+      } finally {
+        void auth.signOut({ scope: "local" }).catch(() => undefined);
+      }
       const cleanup = await Promise.allSettled([
         clearWorkspaceCache(account),
-        signOutCurrentDevice(),
+        signOutCurrentDevice(session.user.id),
       ]);
+      const activeUser = workspaceAccountConnection.current?.userId;
+      if (activeUser && activeUser !== session.user.id) return null;
+      clearActiveWorkspace();
       setSignInNotice({
         title: "Account deleted",
         message: cleanup.some((result) => result.status === "rejected")
@@ -9036,13 +9238,10 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
   if (screen === "recoverPassword")
     return (
       <RecoveryPasswordReset
-        back={async () => {
-          try {
-            await signOutCurrentDevice();
-            setScreen("signin");
-          } catch {
-            showAlert("Could not close password reset", "Try again to clear the recovery session on this device.");
-          }
+        email={recoveryEmail}
+        back={() => {
+          closePasswordRecovery();
+          setScreen(signedIn ? "home" : "signin");
         }}
         complete={updateRecoveredPassword}
       />
