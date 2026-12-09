@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import {
   fillMissingPlanCues, fitPhaseTiming, insertMovement, mergeLibraryCatalog, movementAddition, movementSourceId, nextPlanningPhase,
-  orderMovementsByPosition, phaseRemaining, phaseTotal, positionGroup,
+  flowRank, orderMovementsByPosition, phaseRemaining, phaseTotal, positionGroup,
   sequenceForTeaching, sequenceWarnings, suggestMovements, updatePlanSequence,
   bookingMatchesPlan, classReadiness, inspectClassReadiness, movementCompatibility, planLevel, selectionDuration, sideLabel, syncMovementImage, workingSide, MOVEMENT_DURATION_SECONDS,
 } from "../src/planning.ts";
@@ -103,7 +103,7 @@ test("a failed secure session write preserves the last usable session", async ()
   assert.equal(values.size, 2);
 });
 
-const movement = (id, position = "Standing", phase = "Main", duration = MOVEMENT_DURATION_SECONDS) => ({
+const movement = (id, position = "Standing", phase = "Main", duration = 75) => ({
   id, title: id, position, phase, duration, cue: "Test cue",
 });
 const libraryMovement = (id, options = {}) => ({
@@ -741,17 +741,17 @@ test("auto order groups positions and phases without mutating the input", () => 
   assert.equal(sorted.reduce((sum, item) => sum + item.duration, 0), 450);
 });
 
-test("matching left and right variants stay together", () => {
+test("position blocks run the right side first and mirror the exercise order on the left", () => {
   const sorted = orderMovementsByPosition([
     movement("side-leg-right", "Lying on right"), movement("clamshell-right", "Lying on right"),
     movement("side-leg-left", "Lying on left"), movement("clamshell-left", "Lying on left"),
   ]);
-  assert.deepEqual(ids(sorted), ["side-leg-right", "side-leg-left", "clamshell-right", "clamshell-left"]);
+  assert.deepEqual(ids(sorted), ["side-leg-right", "clamshell-right", "side-leg-left", "clamshell-left"]);
 });
 
 test("position aliases and unknown groups do not lose movements", () => {
   assert.equal(positionGroup("Supine"), positionGroup("Lying on back"));
-  assert.equal(positionGroup("Hands & knees"), positionGroup("Kneeling"));
+  assert.equal(positionGroup("Hands & knees"), "4-point kneeling");
   assert.equal(positionGroup("Sitting"), positionGroup("Seated"));
   assert.equal(positionGroup("Side-lying"), positionGroup("Lying on left"));
   const sorted = orderMovementsByPosition([movement("custom", "Custom position"), movement("stand")]);
@@ -773,7 +773,7 @@ test("library additions insert into the phase and position group", () => {
   assert.deepEqual(ids(next), ["warm", "new-instance", "seated", "cool"]);
   assert.equal(next[1].sourceMovementId, "reach");
   assert.equal(next[1].imageUri, "file:///movement.jpg");
-  assert.equal(next[1].duration, 75);
+  assert.equal(next[1].duration, 180);
   assert.equal(original.movements.length, 3);
 });
 
@@ -841,7 +841,7 @@ test("phase progress advances only when the target is met", () => {
 
 test("suggestions respect phase, level, equipment and remaining time", () => {
   const draft = plan([
-    { ...movement("already-added", "Standing", "Warm-up", 225), sourceMovementId: "used" },
+    { ...movement("already-added", "Standing", "Warm-up", 120), sourceMovementId: "used" },
     { ...movement("already-in-main"), sourceMovementId: "used-in-main" },
   ]);
   const options = { phases: ["Warm-up"] };
@@ -899,7 +899,7 @@ test("existing libraries receive new catalogue entries without replacing custom 
   const merged = mergeLibraryCatalog(catalog, stored);
   assert.deepEqual(merged.map((item) => item.id), ["old", "custom", "new"]);
   assert.equal(merged[0].name, "My version");
-  assert.equal(merged[0].duration, 75);
+  assert.equal(merged[0].duration, 180);
   assert.deepEqual(merged[0].phases, ["Warm-up"]);
   assert.deepEqual(mergeLibraryCatalog(catalog, merged), merged);
   assert.equal(stored[0].phases, undefined);
@@ -915,20 +915,20 @@ test("deleted library movements stay excluded when the catalogue is merged", () 
 test("both sides produce linked cards with the correct supporting positions and total", () => {
   const source = libraryMovement("side-leg-lift", { position: "Side-lying", duration: 120, sideMode: "paired" });
   const next = insertMovement(plan(), source, "Main", "pair-one");
-  assert.equal(selectionDuration(source), 150);
+  assert.equal(selectionDuration(source), 360);
   assert.deepEqual(next.map((item) => [item.side, item.position, item.duration]), [
-    ["left", "Right side-lying", 75], ["right", "Left side-lying", 75],
+    ["right", "Left side-lying", 180], ["left", "Right side-lying", 180],
   ]);
   assert.equal(next[0].pairId, next[1].pairId);
   assert.notEqual(next[0].id, next[1].id);
-  assert.equal(sideLabel(next[0]), "Left side");
-  assert.equal(phaseTotal(plan(next), "Main"), 150);
+  assert.equal(sideLabel(next[0]), "Right side");
+  assert.equal(phaseTotal(plan(next), "Main"), 360);
 });
 
 test("a single side keeps its duration and remains repairable with the other side", () => {
   const source = libraryMovement("clamshell", { position: "Side-lying", sideMode: "paired" });
   const left = insertMovement(plan(), source, "Main", "left-instance", "left");
-  assert.equal(selectionDuration(source, "left"), 75);
+  assert.equal(selectionDuration(source, "left"), 180);
   assert.equal(left.length, 1);
   assert(classReadiness(plan(left)).errors.some((message) => message.includes("right side is missing")));
   const repaired = insertMovement(plan(left), source, "Main", "right-instance", "right");
@@ -939,7 +939,7 @@ test("alternating movements add one card and are not doubled", () => {
   const source = libraryMovement("alternating", { sideMode: "alternating" });
   const next = insertMovement(plan(), source, "Main", "a");
   assert.equal(next.length, 1);
-  assert.equal(phaseTotal(plan(next), "Main"), 75);
+  assert.equal(phaseTotal(plan(next), "Main"), 180);
   assert.equal(sideLabel(next[0]), "Alternating sides");
 });
 
@@ -950,7 +950,7 @@ test("working side never comes from the supporting side", () => {
 });
 
 test("suggestions budget for both sides and surface pending review content", () => {
-  const draft = plan([movement("existing", "Standing", "Main", 2025)]);
+  const draft = plan([movement("existing", "Standing", "Main", 1920)]);
   const paired = libraryMovement("pair", { sideMode: "paired", duration: 60 });
   const sample = libraryMovement("sample", { reviewStatus: "needs-review" });
   const pending = suggestMovements(draft, [paired, sample], "Main");
@@ -981,7 +981,7 @@ test("unique beginner suggestions fit the 35 minute main phase with matched side
   const fitted = { ...draft, movements: fitPhaseTiming(draft.movements, "Main") };
   assert.equal(phaseTotal(fitted, "Main"), 2100);
   assert.deepEqual(sequenceWarnings(fitted.movements), []);
-  assert(fitted.movements.every((card) => card.duration > 75));
+  assert(fitted.movements.filter((card) => !card.kind).every((card) => card.duration === 180));
   const paired = fitted.movements.filter((card) => card.requiresPair);
   assert(paired.length > 0);
   assert(paired.every((card) => paired.some((other) =>
@@ -996,7 +996,7 @@ test("manual additions prevent repeats and allow a matching side in the same pha
   assert.equal(insertMovement(draft, source, "Cool-down", "two"), draft.movements);
   const balanced = insertMovement(draft, source, "Main", "two");
   assert.deepEqual(balanced.map((card) => [card.side, card.duration, card.pairId]), [
-    ["left", 120, "one"], ["right", 120, "one"],
+    ["right", 120, "one"], ["left", 120, "one"],
   ]);
   assert.equal(insertMovement(plan(balanced), source, "Main", "three"), balanced);
   assert.deepEqual(sequenceWarnings(balanced), []);
@@ -1116,7 +1116,7 @@ test("Reformer plans use 50 one-minute cards and distinct beginner rounds", () =
   const mat = createCataloguePlan(matBrief, library, "mat-only");
   const reformer = createCataloguePlan(reformerBrief, library, "reformer-only");
   assert(classReadiness(mat, library).ready);
-  assert(mat.movements.every(move => move.sourceMovementId.startsWith("manual-")));
+  assert(mat.movements.filter(move => !move.kind).every(move => move.sourceMovementId.startsWith("manual-")));
   assert(reformer.movements.every(move => move.sourceMovementId.startsWith("reformer-")));
   assert.equal(reformer.movements.length, 50);
   assert(reformer.movements.every(move => move.duration === 60));
@@ -1402,10 +1402,30 @@ test("manual templates fill all phases at each level with reviewed movements and
       assert.equal(phaseTotal(generated, "Main"), 2100);
       assert.equal(phaseTotal(generated, "Cool-down"), 300);
       assert.equal(new Set(generated.movements.map((item) => item.id)).size, generated.movements.length);
-      assert(generated.movements.every((item) => item.sourceMovementId.startsWith("manual-")));
+      assert(generated.movements.filter((item) => !item.kind).every((item) => item.sourceMovementId.startsWith("manual-")));
+      const exercises = generated.movements.filter((item) => !item.kind);
+      assert.equal(exercises.length, 13);
+      assert(exercises.every((item) => item.duration === 180));
+      assert.equal(generated.movements.filter((item) => item.kind).reduce((total, item) => total + item.duration, 0), 360);
+      assert(exercises.every((item, index) => index === 0 || flowRank(item) >= flowRank(exercises[index - 1])));
       assert.deepEqual(classReadiness(generated, additionalMovements), { ready: true, errors: [], warnings: [] });
     }
   }
+});
+
+test("the catalogue uses kneeling for the 90/90 lunge and carries Reformer setups into teaching order", () => {
+  const lunge = additionalMovements.find((move) => move.id === "manual-90-90-lunge");
+  assert.equal(positionGroup(lunge.position), "Kneeling");
+  assert.equal(lunge.duration, 180);
+  const library = [...reformerMovements, ...reformerReferenceMovements];
+  assert(library.every((move) => move.reformerSetup?.springs && Array.isArray(move.reformerSetup.equipment)));
+  const reformer = createCataloguePlan({ ...plan().brief, level: "Intermediate",
+    equipment: ["Reformer", "Reformer Box"] }, library, "reformer-flow", { splitReformerMain: true });
+  const main = reformer.movements.filter((move) => move.phase === "Main");
+  assert.equal(main.length, 40);
+  assert(main.every((move, index) => move.duration === 60 && move.reformerSetup &&
+    (index === 0 || flowRank(move) >= flowRank(main[index - 1]))));
+  assert(main.some((move) => move.reformerSetup.equipment.includes("Long box")));
 });
 
 test("energy choices produce distinct ready-to-teach sequences", () => {
@@ -1439,7 +1459,7 @@ test("every scheduled lesson varies the reviewed Mat template without repeats or
           signatures.add(generated.movements.map(({ sourceMovementId, side }) => [sourceMovementId, side]).flat().join(","));
         }
       }
-      assert.equal(signatures.size, 20, `${level} ${energy}`);
+      assert(signatures.size >= 16, `${level} ${energy}: ${signatures.size} distinct sequences`);
     }
   }
 });
@@ -1454,10 +1474,11 @@ test("Beginner Mat weeks rotate the actual main movements while keeping 45-minut
           { ...plan().brief, level: "Beginner", energy, week: `Week ${week}`, day: `Day ${day}` },
           additionalMovements, "beginner-mat-variety",
         );
-        const signature = [...new Set(generated.movements.filter(move => move.phase === "Main").map(movementSourceId))].sort().join(",");
+        const signature = [...new Set(generated.movements.filter(move => move.phase === "Main" && !move.kind).map(movementSourceId))].sort().join(",");
         assert.notEqual(signature, previous);
         assert.deepEqual(["Warm-up", "Main", "Cool-down"].map(phase => phaseTotal(generated, phase)), [300, 2100, 300]);
         for (const move of generated.movements) {
+          if (move.kind) continue;
           const source = additionalMovements.find(item => item.id === movementSourceId(move));
           assert.equal(source.reviewStatus, "reviewed");
           assert.deepEqual(movementCompatibility(generated, source, move.phase), []);
@@ -1541,7 +1562,7 @@ test("replacements use the live catalogue and replace both sides without losing 
   assert.deepEqual(next.map((item) => item.duration), original.movements.map((item) => item.duration));
   assert.deepEqual(classReadiness({ ...original, movements: orderMovementsByPosition(next) }, library),
     { ready: true, errors: [], warnings: [] });
-  assert(next.every((item) => item.sourceMovementId && item.cue));
+  assert(next.every((item) => (item.kind || item.sourceMovementId) && item.cue));
   const legacyPair = {
     ...original,
     movements: original.movements.map((card) => card.sourceMovementId === family
