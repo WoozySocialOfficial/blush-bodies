@@ -1,5 +1,6 @@
 import {
   movementDurationSeconds,
+  positionGroup,
   type ClassLevel,
   type LibraryMovement,
   type Phase,
@@ -656,11 +657,30 @@ const referenceSeries: ReferenceSeries[] = [
   },
 ];
 
+const setupBySeries: Record<string, [number, string[]]> = {
+  Footwork: [0, ["Footbar"]], Bridges: [0, ["Footbar"]],
+  "Seated Strap Work": [1, ["Straps"]], "Supine Arm Straps": [1, ["Straps"]],
+  "Feet in Straps": [1, ["Straps"]], "Spine Series": [1, ["Straps"]],
+  "Side-Lying Leg Straps": [1, ["Straps"]],
+  "Short Box": [2, ["Short box", "Foot strap"]],
+  "Long Box Glutes": [2, ["Long box", "Straps"]],
+  "Long Box Teaser Series": [2, ["Long box", "Straps"]],
+  "Prone Long Box": [2, ["Long box", "Straps"]],
+  "Kneeling Strap Work": [3, ["Straps"]],
+  "Footbar Presses": [3, ["Footbar"]],
+  "Four-Point Strap Work": [3, ["Straps"]],
+  "Four-Point Leg Straps": [3, ["Straps"]],
+  "Carriage Core Work": [3, ["Footbar"]],
+  "Standing Platform Work": [4, ["Platform"]],
+  "Unilateral Standing Work": [4, ["Footbar"]],
+  "Reformer Stretching": [5, ["Footbar"]],
+};
+
 export const reformerReferenceMovements: LibraryMovement[] = referenceSeries.flatMap(
   ({ name, position, level, phase, box, exercises }) => exercises.map((exercise) => ({
     id: `reformer-reference-${exercise.page}`,
     name: exercise.name,
-    position: exercise.position ?? position,
+    position: positionGroup(exercise.position ?? position),
     level: exercise.level ?? level,
     equipment: box ? "Reformer, Reformer Box" : "Reformer",
     duration: movementDurationSeconds("Reformer"),
@@ -668,8 +688,9 @@ export const reformerReferenceMovements: LibraryMovement[] = referenceSeries.fla
     cues: [exercise.cue],
     formCheck: reformerReferenceFormChecks[exercise.page],
     sideMode: exercise.sideMode ?? "together",
+    reformerSetup: { group: setupBySeries[name][0], equipment: setupBySeries[name][1], springs: "Instructor sets" },
     reviewStatus: "reviewed",
-    catalogueVersion: "reformer-catalogue-v1",
+    catalogueVersion: "reformer-catalogue-v2",
     aliases: [name],
     reference: {
       document: "Contemporary Reformer Pilates Exercise Manual",

@@ -1,4 +1,5 @@
 import { StatusBar } from "expo-status-bar";
+// cspell:words footbar
 import { additionalMovements, retiredMovementIds } from "./src/catalogue";
 import { reformerMovements } from "./src/reformerCatalogue";
 import { reformerReferenceMovements } from "./src/reformerReferenceCatalogue";
@@ -78,7 +79,7 @@ import {
 } from "./src/recentlyDeleted";
 import {
   PHASES, bookingMatchesPlan, classDurationMinutes, classTypeForEquipment, fillMissingPlanCues, fitPhaseTiming, insertMovement, mergeLibraryCatalog, movementAddition, movementCompatibility, movementDurationSeconds, movementEquipment, movementSourceId, nextPlanningPhase,
-  orderMovementsByPosition, phaseRemaining, phaseTarget, phaseTotal,
+  movementPositions, orderMovementsByPosition, phaseRemaining, phaseTarget, phaseTotal, transitionCue,
   planLevel, positionGroup, sameSequenceSection, sequenceForTeaching,
   suggestMovements, syncMovementImage, updatePlanSequence, classReadiness, inspectClassReadiness, selectionDuration, sideLabel, workingSide,
   hasReformerRounds, reformerRounds, reformerRoundRemaining, reformerRoundSeconds,
@@ -567,17 +568,7 @@ const C = {
   darkCard: "#322C2E",
   white: "#FFFFFF",
 };
-const MOVEMENT_POSITIONS = [
-  "Standing",
-  "Seated",
-  "Kneeling",
-  "Hands & knees",
-  "Side-lying",
-  "Left side-lying",
-  "Right side-lying",
-  "Supine",
-  "Prone",
-];
+const MOVEMENT_POSITIONS = [...movementPositions, "Left side-lying", "Right side-lying"];
 type DialogAction = {
   text: string;
   style?: "cancel" | "destructive";
@@ -3526,6 +3517,7 @@ function Classes({
   const editingSource = draftMovement
     ? library.find((item) => item.id === movementSourceId(draftMovement))
     : undefined;
+  const editingSide = draftMovement && workingSide(draftMovement);
   const allowedPhases = draftMovement?.round ? [draftMovement.phase] : editingSource?.phases?.length
     ? [...new Set<Phase>([draftMovement!.phase, ...editingSource.phases])]
     : PHASES;
@@ -3569,9 +3561,9 @@ function Classes({
       actions.push({ text: "Review Movement", onPress: () => reviewMovement(source, movement.phase) });
     if (canMoveEarlier(index)) actions.push({ text: "Move Earlier", onPress: () => move(index, index - 1) });
     if (canMoveLater(index)) actions.push({ text: "Move Later", onPress: () => move(index, index + 1) });
+    if (!movement.kind) actions.push({ text: "Replace Movement", onPress: () => replace(index) });
     actions.push(
-      { text: "Replace Movement", onPress: () => replace(index) },
-      { text: "Remove Movement", onPress: () => remove(index), style: "destructive" },
+      { text: movement.kind ? "Remove Transition" : "Remove Movement", onPress: () => remove(index), style: "destructive" },
       { text: "Cancel", style: "cancel" },
     );
     showAlert(movementLabel(plan.movements[index]), "", actions, List);
@@ -3712,7 +3704,7 @@ function Classes({
             <Pressable onPress={() => applyChange(fittedPhase)}
               style={s.addMovementButton} accessibilityRole="button"
               accessibilityLabel={`Fit ${phase.toLowerCase()} to ${fmt(phaseTarget(phase, classType))}`}>
-              <Text style={s.addMovementText}>Fit to {fmt(phaseTarget(phase, classType))}</Text>
+              <Text style={s.addMovementText}>Use 3:00 Exercises</Text>
             </Pressable>
           ) : null}
         </View>
@@ -3732,6 +3724,9 @@ function Classes({
           {!round && movement.round && movement.round !== plan.movements[index - 1]?.round ? (
             <Text style={s.blockTitle} accessibilityRole="header">Main · Round {movement.round}</Text>
           ) : null}
+          {!movement.kind && transitionCue(plan.movements[index - 1], movement) ? (
+            <Text style={s.sequenceNotice}>{transitionCue(plan.movements[index - 1], movement)}</Text>
+          ) : null}
           <Animated.View
             onLayout={(event) => drag.layout(index, movement.id, event.nativeEvent.layout)}
             style={[s.move, drag.position?.from === index && [
@@ -3749,14 +3744,14 @@ function Classes({
             ) : null}
             <Pressable onPress={() => beginEdit(index)} style={s.editorMain}
               accessibilityRole="button" accessibilityLabel={`Edit ${movementLabel(movement)}`}>
-              <View style={s.sequenceThumbnail}>
+              {!movement.kind ? <View style={s.sequenceThumbnail}>
                 <MovementVisual
                   movement={movement}
                   style={s.sequenceThumbnailImage}
                   label={`${movementLabel(movement)} sequence preview`}
                   resizeMode="cover"
                 />
-              </View>
+              </View> : null}
               <View style={s.flex}>
                 <Text style={s.moveTitle}>{movement.title}</Text>
                 {pendingMovementIds.has(movementSourceId(movement)) ? (
@@ -3766,6 +3761,10 @@ function Classes({
                 <Text style={s.sub}>
                   {movement.position} · {fmt(movement.duration)}
                 </Text>
+                {movement.kind ? <Text style={s.sub}>{movement.cue}</Text> : null}
+                {movement.reformerSetup ? <Text style={s.sub}>
+                  {[...movement.reformerSetup.equipment, `Springs: ${movement.reformerSetup.springs}`].join(" · ")}
+                </Text> : null}
               </View>
             </Pressable>
               <Pressable onPress={() => openMovementActions(index)} style={s.editorUndo}
@@ -3882,12 +3881,12 @@ function Classes({
                   }}
                   style={s.formInput}
                 />
-                {(draftMovement.requiresPair || workingSide(draftMovement) ||
+                {(draftMovement.requiresPair || (editingSide && editingSide !== "both") ||
                   library.find((item) => item.id === movementSourceId(draftMovement))?.sideMode === "paired") ? (
                   <>
                     <Text style={s.label}>PARTICIPANT WORKING SIDE</Text>
                     <View style={s.options}>
-                      {(["left", "right", "alternating"] as WorkingSide[]).map((side) => (
+                      {(["right", "left", "alternating"] as WorkingSide[]).map((side) => (
                         <Pressable key={side} accessibilityRole="radio" accessibilityState={{ checked: workingSide(draftMovement) === side }}
                           onPress={() => setDraftMovement({ ...draftMovement, side,
                             position: positionGroup(draftMovement.position) === "Side-lying" && side !== "alternating"
@@ -4455,6 +4454,9 @@ function Details({
               <Pill label={movement.equipment} />
               <Pill label={movement.position} />
             </View>
+            {movement.reformerSetup ? <Text style={s.sub}>
+              {[...movement.reformerSetup.equipment, `Springs: ${movement.reformerSetup.springs}`].join(" · ")}
+            </Text> : null}
             <View style={s.detailFactRow}>
               <View style={s.detailFactIcon}>
                 <Clock3 size={17} color={C.rose} />
@@ -4528,7 +4530,7 @@ function Details({
             <Text style={s.sub}>{plan.brief.program} / {targetRound ? `Round ${targetRound}` : phase}</Text>
             <Text style={planIssue || addIssue ? s.planningWarning : s.sequenceNotice}>
               {planIssue ? `${movement.name}: ${planIssue}` : addIssue ?? (remaining < duration
-                ? `The app will adjust ${phase.toLowerCase()} timing to keep the phase on target.`
+                ? "This movement may need more time than the phase has available."
                 : `${fmt(remaining - duration)} remaining after this movement.`)}
             </Text>
           </>
@@ -5062,6 +5064,8 @@ function CustomMovement({
   const [formCheck, setFormCheck] = useState(initialMovement?.formCheck ?? "");
   const [phases, setPhases] = useState<Phase[]>(initialMovement?.phases ?? [initialPhase ?? "Main"]);
   const [sideMode, setSideMode] = useState<"together" | "paired" | "alternating">(initialMovement?.sideMode ?? "together");
+  const [springs, setSprings] = useState(initialMovement?.reformerSetup?.springs ?? "");
+  const [reformerAccessories, setReformerAccessories] = useState(initialMovement?.reformerSetup?.equipment.join(", ") ?? "");
   const [imageUri, setImageUri] = useState(initialMovement?.imageUri);
   const [error, setError] = useState("");
   const pendingImageUri = useRef<string | undefined>(undefined);
@@ -5158,6 +5162,13 @@ function CustomMovement({
       formCheck: formCheck.trim(),
       phases,
       sideMode,
+      reformerSetup: classType === "Reformer" ? {
+        group: initialMovement?.reformerSetup?.group ??
+          (/box/i.test(reformerAccessories) ? 2 : /kneel|plank/i.test(position) ? 3 :
+            position === "Standing" ? 4 : /strap/i.test(reformerAccessories) ? 1 : 0),
+        springs: springs.trim() || "Instructor sets",
+        equipment: movementEquipment(reformerAccessories),
+      } : undefined,
       reviewStatus: "reviewed",
     });
   };
@@ -5251,6 +5262,13 @@ function CustomMovement({
             placeholderTextColor={C.muted}
             style={s.formInput}
           />
+          {classType === "Reformer" ? <>
+            <Text style={s.label}>REFORMER SETUP</Text>
+            <TextInput value={reformerAccessories} onChangeText={setReformerAccessories}
+              accessibilityLabel="Reformer setup equipment" placeholder="Footbar, straps, box" style={s.formInput} />
+            <TextInput value={springs} onChangeText={setSprings}
+              accessibilityLabel="Spring setting" placeholder="Spring setting for your machine" style={s.formInput} />
+          </> : null}
           {classType ? <>
             <Text style={s.label}>{sideMode === "paired" ? "TIME PER SIDE" : "MOVEMENT TIME"}</Text>
             <View style={s.fixedDurationField}>
@@ -6544,7 +6562,7 @@ function TeachingSession({
           veryCompactTeachingView && s.movementCardTitleVeryCompact,
         ]}>{current.title}</Text>
         {sideLabel(current) ? <Text style={[s.sub, s.movementWorkingSide]}>Participant · {sideLabel(current)}</Text> : null}
-        <View
+        {!current.kind ? <View
           style={[
             s.movementArtwork,
             currentUsesManualArtwork && s.movementArtworkManual,
@@ -6559,8 +6577,14 @@ function TeachingSession({
             label={`Demonstration image for ${current.title}`}
             resizeMode="contain"
           />
-        </View>
-        {preferences.teachingMode === "Guided" ? (
+        </View> : null}
+        {current.reformerSetup ? <Text style={s.sub}>
+          {[...current.reformerSetup.equipment, `Springs: ${current.reformerSetup.springs}`].join(" · ")}
+        </Text> : null}
+        {transitionCue(movements[index - 1], current) ? (
+          <Text style={s.sequenceNotice}>{transitionCue(movements[index - 1], current)}</Text>
+        ) : null}
+        {current.kind || preferences.teachingMode === "Guided" ? (
           <View style={[s.movementCue, veryCompactTeachingView && s.movementCueVeryCompact]}>
             <Text style={[s.label, s.movementCueLabel]}>COACHING CUE</Text>
             <Text style={[s.movementCueText, veryCompactTeachingView && s.movementCueTextVeryCompact]}>

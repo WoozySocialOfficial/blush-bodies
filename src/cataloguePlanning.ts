@@ -1,12 +1,79 @@
 import {
-  classTypeForEquipment, fitPhaseTiming, insertMovement, movementDurationSeconds, movementSourceId,
+  classTypeForEquipment, fitPhaseTiming, flowRank, insertMovement, matPositionRank, movementDurationSeconds, movementSourceId,
+  orderMovementsByPosition, positionGroup, setupKey,
   phaseRemaining, phaseTotal, planLevel, reformerRounds, reformerRoundSeconds, repeatedReformerRoundMovements,
   selectionDuration, suggestMovements, workingSide,
-  type ClassPlan, type LibraryMovement, type Phase, type PlanBrief,
+  type ClassPlan, type LibraryMovement, type Phase, type PlanBrief, type PlanMovement,
 } from "./planning.ts";
 
 const reviewedMovements = (library: LibraryMovement[]) =>
   library.filter((move) => move.cues.length && move.reviewStatus === "reviewed");
+
+const matExerciseSet = (choices: LibraryMovement[], cards: number, lesson: number) => {
+  const cost = choices.map((move) => move.sideMode === "paired" ? 2 : 1);
+  // Count exact-length sets without enumerating combinations in large custom libraries.
+  const counts = Array.from({ length: choices.length + 1 }, () => Array<number>(cards + 1).fill(0));
+  counts[choices.length][0] = 1;
+  for (let i = choices.length - 1; i >= 0; i -= 1) {
+    for (let remaining = 0; remaining <= cards; remaining += 1) {
+      counts[i][remaining] = Math.min(1_000_000,
+        counts[i + 1][remaining] + (counts[i + 1][remaining - cost[i]] ?? 0));
+    }
+  }
+  if (!counts[0][cards]) return [];
+  let index = lesson % counts[0][cards];
+  return choices.filter((_, i) => {
+    const withMovement = counts[i + 1][cards - cost[i]] ?? 0;
+    if (index < withMovement) {
+      cards -= cost[i];
+      return true;
+    }
+    index -= withMovement;
+    return false;
+  });
+};
+
+const alignReformerRounds = (plan: ClassPlan) => {
+  const roundLength = reformerRoundSeconds / movementDurationSeconds("Reformer");
+  const main = plan.movements.filter((move) => move.phase === "Main");
+  if (main.length !== roundLength * 2) return plan;
+  const blocks = new Map<string, PlanMovement[]>();
+  const sorted = orderMovementsByPosition(main.map((move) => ({ ...move, round: undefined })));
+  for (const move of sorted) {
+    const key = [flowRank(move), setupKey(move), positionGroup(move.position)].join("/");
+    const block = blocks.get(key) ?? [];
+    block.push(move);
+    blocks.set(key, block);
+  }
+  const rounds: PlanMovement[][] = [[], []];
+  for (const block of blocks.values()) {
+    const space = roundLength - rounds[0].length;
+    if (block.length <= space) rounds[0].push(...block);
+    else if (space === 0) rounds[1].push(...block);
+    else {
+      const families = new Map<string, PlanMovement[]>();
+      for (const move of block) {
+        const id = move.pairId ?? movementSourceId(move);
+        const family = families.get(id) ?? [];
+        family.push(move);
+        families.set(id, family);
+      }
+      const singles = [...families.values()].filter((family) => family.length === 1);
+      const pairs = [...families.values()].filter((family) => family.length === 2);
+      const pairsNeeded = Math.min(Math.floor(space / 2), pairs.length);
+      const singlesNeeded = space - pairsNeeded * 2;
+      if (singlesNeeded > singles.length) return plan;
+      const first = new Set([...pairs.slice(0, pairsNeeded), ...singles.slice(0, singlesNeeded)].flat().map((move) => move.id));
+      rounds[0].push(...block.filter((move) => first.has(move.id)));
+      rounds[1].push(...block.filter((move) => !first.has(move.id)));
+    }
+  }
+  const movements = rounds.flatMap((round, index) => round.map((move) => ({ ...move, round: index + 1 })));
+  return { ...plan, movements: [
+    ...plan.movements.filter((move) => move.phase === "Warm-up"), ...movements,
+    ...plan.movements.filter((move) => move.phase === "Cool-down"),
+  ] };
+};
 
 const fillCataloguePhase = (
   plan: ClassPlan, library: LibraryMovement[],
@@ -31,7 +98,7 @@ export const createCataloguePlan = (
   let plan: ClassPlan = { id, version: 1, brief, status: "draft", sequenceMode: "auto", movements: [] };
   const classType = classTypeForEquipment(brief.equipment);
   const beginner = planLevel(plan) === "Beginner";
-  const beginnerMat = classType === "Mat" && beginner;
+  const mat = classType === "Mat";
   const starterReformer = classType === "Reformer" && beginner;
   const buildMainRounds = classType === "Reformer" && (starterReformer || splitReformerMain);
   const eligible = reviewedMovements(library);
@@ -60,26 +127,62 @@ export const createCataloguePlan = (
     const index = ((seed >>> 0) + energy) % choices.length;
     return { movement: choices[index], id: `${id}-${++count}` };
   };
+  const reformerLimits = [7, 19, 25, 35, 40];
+  let reformerCards = 0;
+  let reformerGroup = 0;
+  const pickReformerMain = (choices: LibraryMovement[]) => {
+    const desired = reformerLimits.findIndex((limit) => reformerCards < limit);
+    const groups = [...new Set(choices.map(flowRank))].sort((a, b) => a - b);
+    const position = groups.findLast((group) => group >= reformerGroup && group <= desired &&
+      choices.filter((move) => flowRank(move) >= group)
+        .reduce((total, move) => total + selectionDuration(move) / movementDurationSeconds("Reformer"), 0) >= 40 - reformerCards)
+      ?? groups.find((group) => group >= reformerGroup) ?? groups[0];
+    const next = pick(choices.filter((move) => flowRank(move) === position));
+    reformerCards += selectionDuration(next.movement) / movementDurationSeconds("Reformer");
+    reformerGroup = position;
+    return next;
+  };
   for (const phase of phases) {
-    if (beginnerMat && phase === "Main") {
-      // A shorter list leaves room to rotate the exercises. Phase fitting still gives Main 35 minutes.
-      const cards = lesson % 2 === 0 ? 11 : 10;
-      const seconds = cards * movementDurationSeconds(classType);
-      plan = fillCataloguePhase(plan, eligible, { phase, seconds, limit: Infinity }, pickBeginnerMain);
+    if (mat) {
+      const warm = plan.movements.find((move) => move.phase === "Warm-up" && !move.kind);
+      const cool = plan.movements.find((move) => move.phase === "Cool-down" && !move.kind);
+      const min = warm ? matPositionRank(warm.position) : 0;
+      const max = cool ? matPositionRank(cool.position) : Infinity;
+      const pool = eligible.filter((move) => {
+        const rank = matPositionRank(move.position);
+        return rank >= min && rank <= max;
+      });
+      const cardSeconds = movementDurationSeconds("Mat");
+      const seconds = Math.floor(phaseRemaining(plan, phase) / cardSeconds) * cardSeconds;
+      const beginnerSet = beginner && phase === "Main"
+        ? matExerciseSet(suggestMovements(plan, pool, phase, seconds, undefined, Infinity).map(({ movement }) => movement),
+          seconds / cardSeconds, lesson + 7 * (brief.energy === "Strong" ? 3 : energyOffset[brief.energy] ?? 0)) : [];
+      if (beginnerSet.length) {
+        for (const movement of beginnerSet)
+          plan = { ...plan, movements: insertMovement(plan, movement, phase, `${id}-${++count}`) };
+      } else plan = fillCataloguePhase(plan, pool, { phase, seconds, limit: Infinity }, (choices) => {
+        if (phase === "Main") return pickBeginnerMain(choices);
+        const ranks = choices.map((move) => matPositionRank(move.position));
+        const rank = phase === "Warm-up" ? Math.min(...ranks) : Math.max(...ranks);
+        const candidates = choices.filter((move) => matPositionRank(move.position) === rank);
+        const phaseOnly = candidates.filter((move) => move.phases?.length === 1);
+        return pick(phaseOnly.length ? phaseOnly : candidates);
+      });
     } else if (buildMainRounds && phase === "Main") {
       for (const round of reformerRounds)
-        plan = fillCataloguePhase(plan, eligible, { phase, round, seconds: reformerRoundSeconds }, pick);
+        plan = fillCataloguePhase(plan, eligible, { phase, round, seconds: reformerRoundSeconds, limit: Infinity }, pickReformerMain);
     } else {
-      if (beginnerMat || (starterReformer && phase === "Warm-up")) {
+      if (starterReformer && phase === "Warm-up") {
         // Prefer phase-specific exercises so the broader pool stays available for Main.
         const phaseOnly = eligible.filter((move) => move.phases?.length === 1 && move.phases[0] === phase);
         plan = fillCataloguePhase(plan, phaseOnly, { phase, seconds: phaseRemaining(plan, phase) }, pick);
       }
-      plan = fillCataloguePhase(plan, eligible, { phase, seconds: phaseRemaining(plan, phase) }, pick);
+      plan = fillCataloguePhase(plan, eligible, { phase, seconds: phaseRemaining(plan, phase), limit: Infinity },
+        phase === "Main" ? pickReformerMain : pick);
     }
     plan = { ...plan, movements: fitPhaseTiming(plan.movements, phase, classType) };
   }
-  return plan;
+  return buildMainRounds ? alignReformerRounds(plan) : plan;
 };
 
 export const canBuildSecondReformerRound = (plan: ClassPlan) =>
