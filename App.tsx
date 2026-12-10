@@ -14,7 +14,6 @@ import {
   countdownCueSecond,
   isRecoverableTeachingSession,
   recoverTeachingPosition,
-  teachingTimeRemaining,
 } from "./src/teaching";
 import {
   enqueueWorkspaceSave, readPendingBrowserWorkspace, readWorkspaceSync, savePendingBrowserWorkspace, workspaceErrorMessage,
@@ -206,6 +205,65 @@ type Screen =
   | "managePlan"
   | "dataSettings"
   | "changePassword";
+type PlannerHistoryScreen = "create" | "generated" | "editor";
+type PlannerHistoryEntry = { trail: string; screen: Screen; depth: number };
+
+const isPlannerHistoryScreen = (screen: Screen): screen is PlannerHistoryScreen =>
+  screen === "create" || screen === "generated" || screen === "editor";
+
+function usePlannerWebHistory(screen: Screen, signedIn: boolean, setScreen: (screen: Screen) => void) {
+  const currentScreen = useRef(screen);
+  const trail = useRef<string | undefined>(undefined);
+
+  useEffect(() => {
+    if (Platform.OS !== "web") return;
+    const previousScreen = currentScreen.current;
+    currentScreen.current = screen;
+    if (!signedIn) {
+      trail.current = undefined;
+      return;
+    }
+    if (previousScreen === screen) return;
+    if (!isPlannerHistoryScreen(screen)) {
+      trail.current = undefined;
+      return;
+    }
+
+    let entry: PlannerHistoryEntry | undefined = window.history.state?.blushPlanner;
+    if (!entry || !trail.current || entry.trail !== trail.current || entry.screen !== previousScreen) {
+      const origin = previousScreen === "home" || previousScreen === "classes" ||
+        previousScreen === "assign" || previousScreen === "managePlan" || previousScreen === "schedule"
+        ? previousScreen : "classes";
+      entry = { trail: Crypto.randomUUID(), screen: origin, depth: 0 };
+      trail.current = entry.trail;
+      window.history.replaceState({ ...window.history.state, blushPlanner: entry }, "");
+    }
+    window.history.pushState({
+      ...window.history.state,
+      blushPlanner: { ...entry, screen, depth: entry.depth + 1 },
+    }, "");
+  }, [screen, signedIn]);
+
+  useEffect(() => {
+    if (Platform.OS !== "web" || !signedIn) return;
+    const restoreScreen = (event: PopStateEvent) => {
+      const entry: PlannerHistoryEntry | undefined = event.state?.blushPlanner;
+      if (!entry || entry.trail !== trail.current) return;
+      currentScreen.current = entry.screen;
+      setScreen(entry.screen);
+    };
+    window.addEventListener("popstate", restoreScreen);
+    return () => window.removeEventListener("popstate", restoreScreen);
+  }, [setScreen, signedIn]);
+
+  return (fallback: () => void) => {
+    const entry: PlannerHistoryEntry | undefined = Platform.OS === "web" ? window.history.state?.blushPlanner : undefined;
+    if (entry && entry.trail === trail.current && entry.screen === screen && entry.depth > 0) {
+      window.history.back();
+    } else fallback();
+  };
+}
+
 type Account = { name: string; email: string; role: Role; phone?: string; authUserId?: string };
 type SessionResult = {
   startedAt: number;
@@ -214,6 +272,9 @@ type SessionResult = {
   total: number;
   plannedSeconds: number;
   actualSeconds: number;
+  elapsedSeconds?: number;
+  endedEarly?: boolean;
+  timeLimitReached?: boolean;
   planId?: string;
   program?: string;
   scheduledClassId?: string;
@@ -225,11 +286,14 @@ type ActiveTeachingSession = {
   scheduledClassId?: string;
   practice?: boolean;
   startedAt: number;
+  activeMilliseconds?: number;
   movementIndex: number;
   remainingSeconds: number;
   held: boolean;
   savedAt: number;
 };
+const sessionCompleted = (result: SessionResult) =>
+  result.endedEarly === undefined ? result.completed === result.total : !result.endedEarly;
 type ScheduledClass = {
   id: string;
   date: string;
@@ -567,9 +631,9 @@ const C = {
   ink: "#373133",
   muted: "#70686A",
   line: "#E9DEDA",
-  rose: "#95596B",
+  rose: "#8E5063",
   pale: "#EBCFD4",
-  sage: "#60796B",
+  sage: "#577163",
   paleSage: "#EEF4EF",
   gold: "#9A7044",
   dark: "#242022",
@@ -1243,7 +1307,7 @@ function Nav({ tab, setTab }: { tab: Tab; setTab: (tab: Tab) => void }) {
     ["profile", "Profile", UserRound],
   ];
   return (
-    <View style={s.nav}>
+    <View style={s.nav} accessibilityRole="tablist" accessibilityLabel="Main navigation">
       {items.map(([id, label, Icon]) => (
         <Pressable
           key={id}
@@ -2127,8 +2191,8 @@ function InstructorHome({
               accessibilityLabel={classDateLabel(key, true)}
               accessibilityState={{ checked: selected }}
             >
-              <Text style={[s.dayText, selected && s.roseText]}>{day}</Text>
-              <Text style={[s.dayNumber, selected && s.roseText]}>
+              <Text style={[s.dayText, selected && s.selectedDayText]}>{day}</Text>
+              <Text style={[s.dayNumber, selected && s.selectedDayText]}>
                 {number}
               </Text>
             </Pressable>
@@ -3067,30 +3131,30 @@ function Create({
             ))}
           </View>
         </View>
+        <View style={s.selectGroup}>
+          <Text style={s.label}>START WITH</Text>
+          <View style={s.sequenceModes}>
+            {[false, true].map((scratch) => (
+              <Pressable
+                key={String(scratch)}
+                accessibilityRole="radio"
+                aria-checked={fromScratch === scratch}
+                onPress={() => setFromScratch(scratch)}
+                style={[s.sequenceMode, fromScratch === scratch && s.sequenceModeOn]}
+              >
+                <Text style={[s.planOptionText, fromScratch === scratch && s.roseText]}>
+                  {scratch ? "Build from scratch" : "Auto-generate"}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+        </View>
         <PlanDisclosure
           title="Plan options"
-          detail={fromScratch ? "From scratch" : "Equipment, lesson and energy"}
+          detail="Equipment, lesson and energy"
           expanded={showDetails}
           toggle={() => setShowDetails(!showDetails)}
         >
-          <View style={s.selectGroup}>
-            <Text style={s.label}>START WITH</Text>
-            <View style={s.sequenceModes}>
-              {[false, true].map((scratch) => (
-                <Pressable
-                  key={String(scratch)}
-                  accessibilityRole="radio"
-                  aria-checked={fromScratch === scratch}
-                  onPress={() => setFromScratch(scratch)}
-                  style={[s.sequenceMode, fromScratch === scratch && s.sequenceModeOn]}
-                >
-                  <Text style={[s.planOptionText, fromScratch === scratch && s.roseText]}>
-                    {scratch ? "From scratch" : "Auto-generate"}
-                  </Text>
-                </Pressable>
-              ))}
-            </View>
-          </View>
           <View style={s.selectGroup}>
             <Text style={s.label}>EQUIPMENT</Text>
             <View style={s.options}>
@@ -3525,6 +3589,15 @@ function Classes({
   const classType = classTypeForEquipment(plan.brief.equipment);
   const suggestions = suggestMovements(plan, library, phase, undefined, round);
   const fittedPhase = fitPhaseTiming(plan.movements, phase, classType);
+  const addedTime = phaseTotal({ ...plan, movements: fittedPhase }, phase) - phaseTotal(plan, phase);
+  const phaseMovements = plan.movements.filter((movement) => movement.phase === phase);
+  const transitionCards = fittedPhase.filter((movement) => movement.phase === phase && movement.kind);
+  const addsOnlyTransitionTime = addedTime > 0 && phaseMovements.every((movement) =>
+    !movement.kind && movement.duration === movementDurationSeconds(classType));
+  const timingAction = addsOnlyTransitionTime
+    ? `Add ${fmt(addedTime)} of ${transitionCards.length === 1 && transitionCards[0].title !== "Position transition"
+      ? transitionCards[0].title.toLowerCase() : "transition time"}`
+    : `Fit ${phase.toLowerCase()} to ${fmt(phaseTarget(phase, classType))}`;
   const canAddSecondRound = plan.status === "draft" && phase === "Main" && canBuildSecondReformerRound(plan);
   const phaseIssues = issues.filter((issue) => phaseFilter === "All" ||
     (issue.phase === phase && (round === undefined || issue.round === undefined || issue.round === round)));
@@ -3708,17 +3781,16 @@ function Classes({
               <Text style={s.readinessError}>{message}</Text>
             </Pressable>;
         })}
-        <View style={s.planDetailFields}>
+        <View style={s.sequenceActions}>
           <Pressable onPress={() => open(phase)}
-            style={[s.addMovementButton, s.flex]} accessibilityRole="button">
+            style={s.addMovementButton} accessibilityRole="button">
             <Plus size={17} color={C.rose} />
             <Text style={s.addMovementText}>{round ? `Add to Round ${round}` : `Add to ${phase.toLowerCase()}`}</Text>
           </Pressable>
           {fittedPhase !== plan.movements ? (
             <Pressable onPress={() => applyChange(fittedPhase)}
-              style={s.addMovementButton} accessibilityRole="button"
-              accessibilityLabel={`Fit ${phase.toLowerCase()} to ${fmt(phaseTarget(phase, classType))}`}>
-              <Text style={s.addMovementText}>Use 3:00 Exercises</Text>
+              style={s.addMovementButton} accessibilityRole="button">
+              <Text style={s.addMovementText}>{timingAction}</Text>
             </Pressable>
           ) : null}
         </View>
@@ -4587,7 +4659,7 @@ function Summary({
   done: (notes: string) => void;
 }) {
   const [notes, setNotes] = useState(result.notes ?? "");
-  const complete = result.completed === result.total;
+  const complete = sessionCompleted(result);
   return (
     <View style={s.flex}>
       <StatusBar style="dark" />
@@ -4598,7 +4670,8 @@ function Summary({
             {complete ? <Check size={28} color={C.white} /> : <Clock3 size={28} color={C.rose} />}
           </View>
           <Text style={s.summaryTitle}>
-            {result.practice ? "Practice ended" : complete ? "Class complete" : "Class ended early"}
+            {result.practice ? "Practice ended" : result.timeLimitReached ? "Class time is up"
+              : complete ? "Class complete" : "Class ended early"}
           </Text>
           <Text style={s.sub}>
             {plan.brief.program} · {plan.brief.week} · {plan.brief.day}
@@ -4613,15 +4686,16 @@ function Summary({
           </View>
           <View style={s.stat}>
             <Text style={s.statBig}>{fmt(result.actualSeconds)}</Text>
-            <Text style={s.duration}>ACTUAL TIME</Text>
+            <Text style={s.duration}>{result.elapsedSeconds === undefined ? "ACTUAL TIME" : "ACTIVE TIME"}</Text>
           </View>
           <View style={s.stat}>
             <Text style={s.statBig}>{fmt(result.plannedSeconds)}</Text>
             <Text style={s.duration}>PLANNED TIME</Text>
           </View>
           <View style={s.stat}>
-            <Text style={s.statBig}>{complete ? "DONE" : "EARLY"}</Text>
-            <Text style={s.duration}>STATUS</Text>
+            <Text style={s.statBig}>{result.elapsedSeconds === undefined
+              ? complete ? "DONE" : "EARLY" : fmt(result.elapsedSeconds)}</Text>
+            <Text style={s.duration}>{result.elapsedSeconds === undefined ? "STATUS" : "ELAPSED TIME"}</Text>
           </View>
         </View>
         {!result.practice ? <View style={s.why}>
@@ -4678,7 +4752,7 @@ function SessionDetails({
 }) {
   const [editingNotes, setEditingNotes] = useState(false);
   const [notes, setNotes] = useState(result.notes ?? "");
-  const complete = result.completed === result.total;
+  const complete = sessionCompleted(result);
   const completion = result.total
     ? Math.round((result.completed / result.total) * 100)
     : 0;
@@ -4728,7 +4802,7 @@ function SessionDetails({
         </View>
         <View style={s.stat}>
           <Text style={s.statBig}>{fmt(result.actualSeconds)}</Text>
-          <Text style={s.duration}>ACTUAL</Text>
+          <Text style={s.duration}>{result.elapsedSeconds === undefined ? "ACTUAL" : "ACTIVE TIME"}</Text>
         </View>
         <View style={s.stat}>
           <Text style={s.statBig}>{fmt(result.plannedSeconds)}</Text>
@@ -4736,9 +4810,9 @@ function SessionDetails({
         </View>
         <View style={s.stat}>
           <Text style={s.statBig}>
-            {Math.max(0, Math.round(result.actualSeconds / 60))}
+            {result.elapsedSeconds === undefined ? Math.max(0, Math.round(result.actualSeconds / 60)) : fmt(result.elapsedSeconds)}
           </Text>
-          <Text style={s.duration}>MINUTES</Text>
+          <Text style={s.duration}>{result.elapsedSeconds === undefined ? "MINUTES" : "ELAPSED TIME"}</Text>
         </View>
       </View>
       <View style={s.sessionTimeline}>
@@ -5350,6 +5424,7 @@ function Insights({
 }) {
   const now = useLiveNow();
   const [period, setPeriod] = useState<"7 days" | "30 days" | "All">("7 days");
+  const [sessionLimit, setSessionLimit] = useState(5);
   const days = period === "7 days" ? 7 : period === "30 days" ? 30 : Infinity;
   const cutoff = Number.isFinite(days) ? Date.now() - days * 86400000 : 0;
   const visible = sessions.filter((session) => session.endedAt >= cutoff);
@@ -5384,7 +5459,8 @@ function Insights({
       </View>
       <View style={s.options}>
         {(["7 days", "30 days", "All"] as const).map((option) => (
-          <Pressable key={option} onPress={() => setPeriod(option)}>
+          <Pressable key={option} accessibilityRole="button" accessibilityState={{ selected: period === option }}
+            onPress={() => { setPeriod(option); setSessionLimit(5); }}>
             <Pill label={option} active={period === option} />
           </Pressable>
         ))}
@@ -5450,13 +5526,14 @@ function Insights({
           </View>
         )}
       </View>
-      <Text style={s.group}>RECENT SESSIONS</Text>
+      <Text style={s.group}>SESSIONS</Text>
       {visible.length ? (
-        visible.slice(0, 5).map((session) => (
+        visible.slice(0, sessionLimit).map((session) => (
           <Pressable
             key={session.endedAt}
             onPress={() => openSession(session)}
             style={s.recentSession}
+            accessibilityRole="button"
           >
             <View style={s.flex}>
               <Text style={s.moveTitle}>
@@ -5472,9 +5549,9 @@ function Insights({
               ) : null}
             </View>
             <Pill
-              label={session.completed === session.total ? "COMPLETE" : "EARLY"}
+              label={sessionCompleted(session) ? "COMPLETE" : "EARLY"}
               active
-              green={session.completed === session.total}
+              green={sessionCompleted(session)}
             />
             <ChevronRight size={18} color={C.muted} />
           </Pressable>
@@ -5484,6 +5561,9 @@ function Insights({
           <Text style={s.sub}>No sessions recorded for this period.</Text>
         </View>
       )}
+      {visible.length > sessionLimit ? (
+        <Outline label="Show more sessions" onPress={() => setSessionLimit((current) => current + 20)} />
+      ) : null}
     </ScrollView>
   );
 }
@@ -6280,7 +6360,7 @@ function ManagePlan({
   );
 }
 
-type TeachingTime = ReturnType<typeof teachingTimeRemaining>;
+type TeachingTime = { movementSeconds: number; classSeconds: number };
 type UpdateTeachingTime = (time: TeachingTime) => void;
 
 function TeachingCountdowns({
@@ -6349,17 +6429,22 @@ function TeachingSession({
         ? 270
         : 210;
   const plan = session.plan;
+  const classType = classTypeForEquipment(plan.brief.equipment);
+  const limitMs = classDurationMinutes(classType) * 60_000;
+  const savedActiveMs = session.activeMilliseconds ?? Math.max(0, session.savedAt - session.startedAt);
   const movements = useMemo(
     () => sequenceForTeaching(plan),
     [plan.movements, plan.sequenceMode],
   );
   const restored = useMemo(
-    () => recoverTeachingPosition(session, movements),
-    [session, movements],
+    () => recoverTeachingPosition(session, movements, Math.min(Date.now(), session.savedAt + Math.max(0, limitMs - savedActiveMs))),
+    [session, movements, limitMs, savedActiveMs],
   );
   const [held, setHeld] = useState(session.held);
   const [index, setIndex] = useState(restored.movementIndex);
   const [startedAt] = useState(session.startedAt);
+  const activeMs = useRef(savedActiveMs);
+  const runningSince = useRef<number | null>(session.held ? null : session.savedAt);
   const completionPlayer = useAudioPlayer(
     require("./assets/class-complete.wav"),
   );
@@ -6376,11 +6461,23 @@ function TeachingSession({
   const cardOpacity = useRef(new Animated.Value(1)).current;
   const transitioning = useRef(false);
   const current = movements[index];
+  const activeAt = (now: number) => activeMs.current +
+    (runningSince.current === null ? 0 : Math.max(0, now - runningSince.current));
+  const remainingAt = (now: number) => Math.max(0, (limitMs - activeAt(now)) / 1000);
+  const displayTime = (movementSeconds: number, now = Date.now()): TeachingTime => {
+    const classSeconds = remainingAt(now);
+    return { classSeconds, movementSeconds: Math.min(movementSeconds, classSeconds) };
+  };
+  const setRunning = (running: boolean, now: number) => {
+    activeMs.current = activeAt(now);
+    runningSince.current = running ? now : null;
+  };
   const saveCheckpoint = (
     movementIndex: number,
     remainingSeconds: number,
     isHeld: boolean,
-  ) =>
+  ) => {
+    const now = Date.now();
     checkpoint({
       ...session,
       plan,
@@ -6388,9 +6485,12 @@ function TeachingSession({
       movementIndex,
       remainingSeconds,
       held: isHeld,
-      savedAt: Date.now(),
+      savedAt: now,
+      activeMilliseconds: Math.min(limitMs, activeAt(now)),
     });
+  };
   const go = (next: number) => {
+    if (endingRef.current || remainingAt(Date.now()) === 0) return;
     const safe = Math.max(0, Math.min(movements.length - 1, next));
     if (safe === indexRef.current || transitioning.current) return;
     transitioning.current = true;
@@ -6407,13 +6507,14 @@ function TeachingSession({
         useNativeDriver: true,
       }),
     ]).start(() => {
+      if (endingRef.current) return;
       const remainingSeconds = movements[safe].duration;
       indexRef.current = safe;
       moveTimeRef.current = remainingSeconds;
-      updateCountdowns.current?.(teachingTimeRemaining({ movementIndex: safe, remainingSeconds }, movements));
+      updateCountdowns.current?.(displayTime(remainingSeconds));
       setIndex(safe);
       lastTickAt.current = Date.now();
-      saveCheckpoint(safe, remainingSeconds, held);
+      saveCheckpoint(safe, remainingSeconds, runningSince.current === null);
       cardOffset.setValue(52);
       Animated.parallel([
         Animated.timing(cardOffset, {
@@ -6432,24 +6533,31 @@ function TeachingSession({
       });
     });
   };
-  const end = (completed: boolean) => {
+  const end = (completed: boolean, timeLimitReached = false) => {
     if (endingRef.current) return;
     endingRef.current = true;
     if (preferences.vibration)
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    const now = Date.now();
+    const active = activeAt(now);
+    const endedAt = timeLimitReached ? now - Math.max(0, active - limitMs) : now;
+    const total = movements.filter((movement) => !movement.kind).length;
     const result: SessionResult = {
       startedAt,
-      endedAt: Date.now(),
-      completed: completed ? movements.length : indexRef.current,
-      total: movements.length,
+      endedAt,
+      completed: completed ? total : movements.slice(0, indexRef.current).filter((movement) => !movement.kind).length,
+      total,
       plannedSeconds: planTotal(plan),
-      actualSeconds: Math.max(1, Math.floor((Date.now() - startedAt) / 1000)),
+      actualSeconds: Math.floor(Math.min(limitMs, active) / 1000),
+      elapsedSeconds: Math.max(0, Math.floor((endedAt - startedAt) / 1000)),
+      endedEarly: !completed && !timeLimitReached,
+      timeLimitReached: timeLimitReached || undefined,
       planId: plan.id,
       program: plan.brief.program,
       scheduledClassId: session.scheduledClassId,
       practice: session.practice,
     };
-    if (!completed || session.practice || !preferences.completionSound) {
+    if ((!completed && !timeLimitReached) || session.practice || !preferences.completionSound) {
       finish(result);
       return;
     }
@@ -6490,22 +6598,26 @@ function TeachingSession({
   };
   useEffect(() => {
     lastTickAt.current = Date.now();
-    if (held) return;
     const tick = () => {
       const now = Date.now();
-      const elapsedSeconds = Math.floor((now - lastTickAt.current) / 1000);
-      if (elapsedSeconds < 1) return;
-      lastTickAt.current += elapsedSeconds * 1000;
+      if (endingRef.current) return;
+      const atLimit = remainingAt(now) === 0;
+      if (runningSince.current === null && !atLimit) return;
+      const cutoff = now - Math.max(0, activeAt(now) - limitMs);
+      const elapsedSeconds = Math.max(0, Math.floor((cutoff - lastTickAt.current) / 1000));
       const { movementIndex: nextIndex, remainingSeconds } = advanceTeachingPosition({
         movementIndex: indexRef.current, remainingSeconds: moveTimeRef.current,
       }, movements, elapsedSeconds);
 
       const movementChanged = nextIndex !== indexRef.current;
-      if (movementChanged || remainingSeconds !== moveTimeRef.current) {
-        updateCountdowns.current?.(teachingTimeRemaining({ movementIndex: nextIndex, remainingSeconds }, movements));
-      }
+      updateCountdowns.current?.(displayTime(remainingSeconds, now));
+      lastTickAt.current += elapsedSeconds * 1000;
       indexRef.current = nextIndex;
       moveTimeRef.current = remainingSeconds;
+      if (atLimit) {
+        end(nextIndex === movements.length - 1 && remainingSeconds === 0, true);
+        return;
+      }
       if (movementChanged) {
         lastCountdownCue.current = null;
         setIndex(nextIndex);
@@ -6526,9 +6638,15 @@ function TeachingSession({
         lastCountdownCue.current = null;
       }
     };
+    tick();
+    if (held) return;
     const id = setInterval(tick, 1000);
-    return () => clearInterval(id);
-  }, [countdownPlayer, held, movements, preferences.countdownSound]);
+    const deadline = setTimeout(tick, Math.ceil(remainingAt(Date.now()) * 1000));
+    return () => {
+      clearInterval(id);
+      clearTimeout(deadline);
+    };
+  }, [countdownPlayer, held, limitMs, movements, preferences.countdownSound]);
   useEffect(() => {
     if (preferences.vibration)
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
@@ -6538,19 +6656,23 @@ function TeachingSession({
     else confirmEnd();
   };
   const toggleHold = () => {
+    if (endingRef.current || remainingAt(Date.now()) === 0) return;
     const nextHeld = !held;
+    const now = Date.now();
+    setRunning(!nextHeld, now);
     setHeld(nextHeld);
-    lastTickAt.current = Date.now();
+    lastTickAt.current = now;
     saveCheckpoint(indexRef.current, moveTimeRef.current, nextHeld);
   };
   const pauseAndExit = () => {
+    if (endingRef.current || remainingAt(Date.now()) === 0) return;
+    setRunning(false, Date.now());
     setHeld(true);
     saveCheckpoint(indexRef.current, moveTimeRef.current, true);
     exit();
   };
   const upcoming = movements[index + 1];
   const classLevel = planLevel(plan);
-  const classType = classTypeForEquipment(plan.brief.equipment);
   const currentUsesManualArtwork =
     !current.imageUri && movementSourceId(current).startsWith("manual-");
   const upcomingUsesManualArtwork = upcoming
@@ -6604,7 +6726,7 @@ function TeachingSession({
       </View>
       <TeachingCountdowns
         ref={updateCountdowns}
-        initialTime={teachingTimeRemaining(restored, movements)}
+        initialTime={displayTime(restored.remainingSeconds)}
         compact={veryCompactTeachingView}
       />
       <Animated.View
@@ -6846,7 +6968,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     if (slot.status === "DRAFT") return { ...slot, status: "NEEDS PLAN" as const };
     if (slot.status !== "COMPLETED") return slot;
     const result = sessionHistory.find((session) => session.scheduledClassId === slot.id);
-    return result && result.completed < result.total ? { ...slot, status: "ENDED EARLY" as const } : slot;
+    return result && !sessionCompleted(result) ? { ...slot, status: "ENDED EARLY" as const } : slot;
   }), [schedule, sessionHistory, draftPlan]);
   const [homeDate, setHomeDate] = useState(localDateKey());
   const [scheduleEditId, setScheduleEditId] = useState<string | undefined>();
@@ -6884,6 +7006,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
       completionSound: true,
     });
   const [signedIn, setSignedIn] = useState(false);
+  const backFromPlanner = usePlannerWebHistory(screen, signedIn, setScreen);
   const [authReady, setAuthReady] = useState(!supabaseConfigured);
   const [signInNotice, setSignInNotice] = useState<SignInNotice>();
   const [resetEmail, setResetEmail] = useState("");
@@ -7722,6 +7845,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
       scheduledClassId,
       practice: "practice" in context || undefined,
       startedAt,
+      activeMilliseconds: 0,
       movementIndex: 0,
       remainingSeconds: ordered[0].duration,
       held: false,
@@ -7866,23 +7990,18 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     const nextPlan = updateMovement(plan);
     const nextDraft = draftPlan ? updateMovement(draftPlan) : undefined;
     const nextSavedPlans = savedPlans.map(updateMovement);
-    const nextActiveTeachingSession = activeTeachingSession ? {
-      ...activeTeachingSession,
-      plan: updateMovement(activeTeachingSession.plan),
-    } : undefined;
     setLibraryMovements(nextLibraryMovements);
     setDeletedMovementIds((current) => current.filter((id) => id !== movement.id));
     setPlan(nextPlan);
     setDraftPlan(nextDraft);
     setSavedPlans(nextSavedPlans);
-    setActiveTeachingSession(nextActiveTeachingSession);
     if (previousImageUri && previousImageUri !== movement.imageUri) {
       const references = referencedMovementImageUris({
         libraryMovements: nextLibraryMovements,
         currentPlan: nextPlan,
         draftPlan: nextDraft,
         savedPlans: nextSavedPlans,
-        activePlan: nextActiveTeachingSession?.plan,
+        activePlan: activeTeachingSession?.plan,
         sequenceHistory,
         recentlyDeleted: pruneRecentlyDeleted(recentlyDeleted),
       });
@@ -8101,9 +8220,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
         completionSound: true,
         ...stored.instructorPreferences,
       },
-      activeTeachingSession: active && isRecoverableTeachingSession(active)
-        ? { ...active, plan: fillMissingPlanCues(active.plan, library) }
-        : undefined,
+      activeTeachingSession: active && isRecoverableTeachingSession(active) ? active : undefined,
     };
   };
   const applyWorkspaceData = (next: StoredAppData, previous?: StoredAppData) => {
@@ -9311,7 +9428,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
           setActiveTeachingSession(undefined);
           const bookingId = result.scheduledClassId;
           if (bookingId) {
-            const status = result.completed === result.total ? "COMPLETED" : "ENDED EARLY";
+            const status = sessionCompleted(result) ? "COMPLETED" : "ENDED EARLY";
             setSchedule((current) =>
               setScheduleStatus(current, bookingId, status),
             );
@@ -9557,7 +9674,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
             initialClass={schedule.find(
               (slot) => slot.id === assignmentSlotId,
             )}
-            back={() => setScreen(classCreatorReturn)}
+            back={() => backFromPlanner(() => setScreen(classCreatorReturn))}
             generate={(brief, fromScratch) => {
               const draft = createPlan(brief, fromScratch ? [] : libraryMovements);
               if (!fromScratch && !draft.movements.length) {
@@ -9589,7 +9706,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
               setCalendarOfferId(undefined);
               openSchedule("generated");
             }}
-            back={() => select("classes")}
+            back={() => backFromPlanner(() => select("classes"))}
             edit={(phase) => {
               setEditorPhase(phase ?? "Warm-up");
               setScreen("editor");
@@ -9685,7 +9802,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
             setFilter={setEditorPhase}
             save={() => savePlan()}
             rebuild={() => rebuildPlan(plan)}
-            back={() => plan.status === "saved" ? setScreen("generated") : select("classes")}
+            back={() => backFromPlanner(() => plan.status === "saved" ? setScreen("generated") : select("classes"))}
             setClassDate={(slot) => showDraft({
               ...plan,
               brief: { ...plan.brief, scheduledDate: slot?.date, scheduledTime: slot?.time },
@@ -10034,6 +10151,7 @@ const s = StyleSheet.create({
     gap: 3,
   },
   dayOn: { backgroundColor: "#E5C9CF" },
+  selectedDayText: { color: "#733E50" },
   dayText: { fontSize: 10, color: C.muted, fontWeight: "700" },
   dayNumber: { fontSize: 18, color: C.ink, fontWeight: "800" },
   roseText: { color: C.rose },
@@ -10555,6 +10673,7 @@ const s = StyleSheet.create({
     fontWeight: "900",
     marginTop: 4,
   },
+  sequenceActions: { gap: 8 },
   addMovementButton: {
     minHeight: 44,
     borderWidth: 1,

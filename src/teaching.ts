@@ -90,6 +90,8 @@ export const isRecoverableTeachingSession = (value: unknown) => {
     value.startedAt > 0 &&
     isFiniteNumber(value.savedAt) &&
     value.savedAt > 0 &&
+    (value.activeMilliseconds === undefined ||
+      (isFiniteNumber(value.activeMilliseconds) && value.activeMilliseconds >= 0)) &&
     isFiniteNumber(value.movementIndex) &&
     Number.isInteger(value.movementIndex) &&
     value.movementIndex >= 0 &&
