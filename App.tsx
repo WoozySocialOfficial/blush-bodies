@@ -2191,8 +2191,8 @@ function InstructorHome({
               accessibilityLabel={classDateLabel(key, true)}
               accessibilityState={{ checked: selected }}
             >
-              <Text style={[s.dayText, selected && s.selectedDayText]}>{day}</Text>
-              <Text style={[s.dayNumber, selected && s.selectedDayText]}>
+              <Text style={[s.dayText, selected && s.roseOnBlush]}>{day}</Text>
+              <Text style={[s.dayNumber, selected && s.roseOnBlush]}>
                 {number}
               </Text>
             </Pressable>
@@ -2287,15 +2287,10 @@ function InstructorHome({
                     >
                       {hasDraft ? "DRAFT AVAILABLE" : "PLAN NEEDED"}
                     </Text>
-                    <Pressable
-                      onPress={() => {
-                        if (!swipeIsBlocked(slot.id)) assign(slot);
-                      }}
-                      style={s.assignCompact}
-                    >
+                    <View style={s.assignCompact}>
                       <CalendarDays size={13} color={C.white} />
                       <Text style={s.assignCompactText}>{hasDraft ? "Continue" : "Assign"}</Text>
-                    </Pressable>
+                    </View>
                   </View>
                 )}
               </View>
@@ -5699,15 +5694,15 @@ function Profile({
       <View>
         <Text style={s.group}>TEACHING</Text>
         <View style={s.settings}>
-          <Pressable onPress={() => navigate("home")} style={s.setting}>
+          <Pressable onPress={() => navigate("home")} style={s.setting} accessibilityRole="button">
             <Text style={s.settingText}>My Schedule</Text>
             <ChevronRight size={20} color={C.muted} />
           </Pressable>
-          <Pressable onPress={() => navigate("classes")} style={s.setting}>
+          <Pressable onPress={() => navigate("classes")} style={s.setting} accessibilityRole="button">
             <Text style={s.settingText}>Programs & Templates</Text>
             <ChevronRight size={20} color={C.muted} />
           </Pressable>
-          <Pressable onPress={() => navigate("library")} style={s.setting}>
+          <Pressable onPress={() => navigate("library")} style={s.setting} accessibilityRole="button">
             <Text style={s.settingText}>Movement Library</Text>
             <ChevronRight size={20} color={C.muted} />
           </Pressable>
@@ -5732,7 +5727,7 @@ function Profile({
               <Text
                 style={[
                   s.modeText,
-                  preferences.teachingMode === mode && s.modeTextOn,
+                  preferences.teachingMode === mode && s.roseOnBlush,
                 ]}
               >
                 {mode}
@@ -5793,7 +5788,7 @@ function Profile({
       <View>
         <Text style={s.group}>ACCOUNT SECURITY</Text>
         <View style={s.settings}>
-          <Pressable onPress={openSecurity} style={s.setting}>
+          <Pressable onPress={openSecurity} style={s.setting} accessibilityRole="button">
             <Text style={s.settingText}>Change Password</Text>
             <ChevronRight size={20} color={C.muted} />
           </Pressable>
@@ -5802,7 +5797,7 @@ function Profile({
       <View>
         <Text style={s.group}>SUPPORT</Text>
         <View style={s.settings}>
-          <Pressable onPress={manageData} style={s.setting}>
+          <Pressable onPress={manageData} style={s.setting} accessibilityRole="button">
             <Text style={s.settingText}>App Data & Reset</Text>
             <ChevronRight size={20} color={C.muted} />
           </Pressable>
@@ -10151,7 +10146,7 @@ const s = StyleSheet.create({
     gap: 3,
   },
   dayOn: { backgroundColor: "#E5C9CF" },
-  selectedDayText: { color: "#733E50" },
+  roseOnBlush: { color: "#733E50" },
   dayText: { fontSize: 10, color: C.muted, fontWeight: "700" },
   dayNumber: { fontSize: 18, color: C.ink, fontWeight: "800" },
   roseText: { color: C.rose },
@@ -11361,7 +11356,6 @@ const s = StyleSheet.create({
   },
   modeOptionOn: { backgroundColor: "#E8CBD1" },
   modeText: { color: C.muted, fontSize: 12, fontWeight: "800" },
-  modeTextOn: { color: C.rose },
   switchTrack: {
     width: 46,
     height: 27,
