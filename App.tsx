@@ -6687,6 +6687,58 @@ function TeachingSession({
   const upcomingUsesManualArtwork = upcoming
     ? !upcoming.imageUri && movementSourceId(upcoming).startsWith("manual-")
     : false;
+  const movementInstructions = (
+    <>
+      {current.reformerSetup ? <Text style={s.sub}>
+        {[...current.reformerSetup.equipment, `Springs: ${current.reformerSetup.springs}`].join(" · ")}
+      </Text> : null}
+      {transitionCue(movements[index - 1], current) ? (
+        <Text style={s.sequenceNotice}>{transitionCue(movements[index - 1], current)}</Text>
+      ) : null}
+      {current.kind || preferences.teachingMode === "Guided" ? (
+        <View style={[s.movementCue, veryCompactTeachingView && s.movementCueVeryCompact]}>
+          <Text style={[s.label, s.movementCueLabel]}>COACHING CUE</Text>
+          <Text style={[s.movementCueText, veryCompactTeachingView && s.movementCueTextVeryCompact]}>
+            {current.cue}
+          </Text>
+        </View>
+      ) : null}
+    </>
+  );
+  const movementCard = (
+    <>
+      <View style={s.movementCardHeader}>
+        <Pill label={current.round ? `Main · Round ${current.round}` :
+          current.phase === "Main" ? "Main sequence" : current.phase} active />
+        <Pill label={current.position} active green />
+      </View>
+      <Text style={[
+        s.headerTitle,
+        s.movementCardTitle,
+        compactTeachingView && s.movementCardTitleCompact,
+        veryCompactTeachingView && s.movementCardTitleVeryCompact,
+      ]}>{current.title}</Text>
+      {sideLabel(current) ? <Text style={[s.sub, s.movementWorkingSide]}>Participant · {sideLabel(current)}</Text> : null}
+      {veryCompactTeachingView ? movementInstructions : null}
+      {!current.kind ? <View
+        style={[
+          s.movementArtwork,
+          currentUsesManualArtwork && s.movementArtworkManual,
+          currentUsesManualArtwork && compactTeachingView && s.movementArtworkManualCompact,
+          { minHeight: teachingArtworkMinHeight },
+          veryCompactTeachingView && s.movementArtworkVeryCompact,
+        ]}
+      >
+        <MovementVisual
+          movement={current}
+          style={s.movementArtworkImage}
+          label={`Demonstration image for ${current.title}`}
+          resizeMode="contain"
+        />
+      </View> : null}
+      {veryCompactTeachingView ? null : movementInstructions}
+    </>
+  );
   return (
     <View style={[s.teach, { paddingTop: safeArea.top }]}>
       <StatusBar style="dark" />
@@ -6749,48 +6801,11 @@ function TeachingSession({
           },
         ]}
       >
-        <View style={s.movementCardHeader}>
-          <Pill label={current.round ? `Main · Round ${current.round}` :
-            current.phase === "Main" ? "Main sequence" : current.phase} active />
-          <Pill label={current.position} active green />
-        </View>
-        <Text style={[
-          s.headerTitle,
-          s.movementCardTitle,
-          compactTeachingView && s.movementCardTitleCompact,
-          veryCompactTeachingView && s.movementCardTitleVeryCompact,
-        ]}>{current.title}</Text>
-        {sideLabel(current) ? <Text style={[s.sub, s.movementWorkingSide]}>Participant · {sideLabel(current)}</Text> : null}
-        {!current.kind ? <View
-          style={[
-            s.movementArtwork,
-            currentUsesManualArtwork && s.movementArtworkManual,
-            currentUsesManualArtwork && compactTeachingView && s.movementArtworkManualCompact,
-            { minHeight: teachingArtworkMinHeight },
-            veryCompactTeachingView && s.movementArtworkVeryCompact,
-          ]}
-        >
-          <MovementVisual
-            movement={current}
-            style={s.movementArtworkImage}
-            label={`Demonstration image for ${current.title}`}
-            resizeMode="contain"
-          />
-        </View> : null}
-        {current.reformerSetup ? <Text style={s.sub}>
-          {[...current.reformerSetup.equipment, `Springs: ${current.reformerSetup.springs}`].join(" · ")}
-        </Text> : null}
-        {transitionCue(movements[index - 1], current) ? (
-          <Text style={s.sequenceNotice}>{transitionCue(movements[index - 1], current)}</Text>
-        ) : null}
-        {current.kind || preferences.teachingMode === "Guided" ? (
-          <View style={[s.movementCue, veryCompactTeachingView && s.movementCueVeryCompact]}>
-            <Text style={[s.label, s.movementCueLabel]}>COACHING CUE</Text>
-            <Text style={[s.movementCueText, veryCompactTeachingView && s.movementCueTextVeryCompact]}>
-              {current.cue}
-            </Text>
-          </View>
-        ) : null}
+        {veryCompactTeachingView ? (
+          <ScrollView key={current.id} testID="compact-teaching-card" style={s.flex}>
+            {movementCard}
+          </ScrollView>
+        ) : movementCard}
       </Animated.View>
       <View style={[
         s.controls,
