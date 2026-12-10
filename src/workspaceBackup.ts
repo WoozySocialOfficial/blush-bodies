@@ -92,6 +92,9 @@ const isSession = (value: unknown) =>
   Number.isInteger(value.completed) && value.completed >= 0 && value.completed <= value.total &&
   isFiniteNumber(value.plannedSeconds) && value.plannedSeconds > 0 &&
   isFiniteNumber(value.actualSeconds) && value.actualSeconds >= 0 &&
+  (value.elapsedSeconds === undefined || (isFiniteNumber(value.elapsedSeconds) && value.elapsedSeconds >= 0)) &&
+  (value.endedEarly === undefined || typeof value.endedEarly === "boolean") &&
+  (value.timeLimitReached === undefined || typeof value.timeLimitReached === "boolean") &&
   optionalStrings(value, ["notes", "planId", "program", "scheduledClassId"]);
 
 const isBase64 = (value: string) =>

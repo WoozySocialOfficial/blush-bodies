@@ -45,6 +45,19 @@ export const advanceTeachingPosition = (
   return { movementIndex, remainingSeconds: remainingSeconds - elapsedSeconds };
 };
 
+export const advanceTeachingClock = (
+  position: MovementPosition,
+  movements: TimedMovement[],
+  elapsedMilliseconds: number,
+): MovementPosition => {
+  const next = advanceTeachingPosition(
+    { movementIndex: position.movementIndex, remainingSeconds: Math.round(position.remainingSeconds * 1000) },
+    movements.map(({ duration }) => ({ duration: Math.round(duration * 1000) })),
+    elapsedMilliseconds,
+  );
+  return { movementIndex: next.movementIndex, remainingSeconds: next.remainingSeconds / 1000 };
+};
+
 export const recoverTeachingPosition = (
   session: TeachingPosition,
   movements: TimedMovement[],
@@ -90,6 +103,8 @@ export const isRecoverableTeachingSession = (value: unknown) => {
     value.startedAt > 0 &&
     isFiniteNumber(value.savedAt) &&
     value.savedAt > 0 &&
+    (value.activeMilliseconds === undefined ||
+      (isFiniteNumber(value.activeMilliseconds) && value.activeMilliseconds >= 0)) &&
     isFiniteNumber(value.movementIndex) &&
     Number.isInteger(value.movementIndex) &&
     value.movementIndex >= 0 &&

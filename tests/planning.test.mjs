@@ -28,7 +28,7 @@ import {
   recentlyDeletedDaysRemaining, restoreScheduleAssignments,
 } from "../src/recentlyDeleted.ts";
 import {
-  advanceTeachingPosition, countdownCueSecond, isRecoverableTeachingSession, recoverTeachingPosition, teachingTimeRemaining,
+  advanceTeachingClock, advanceTeachingPosition, countdownCueSecond, isRecoverableTeachingSession, recoverTeachingPosition, teachingTimeRemaining,
 } from "../src/teaching.ts";
 import { enqueueWorkspaceSave, readWorkspaceSync } from "../src/workspacePersistence.ts";
 import { mergeWorkspace, sameWorkspaceValue } from "../src/workspaceMerge.ts";
@@ -649,6 +649,18 @@ test("countdown cues play once at three, two and one seconds when enabled", () =
   assert.equal(countdownCueSecond(1, 2, true), 1);
   assert.equal(countdownCueSecond(0, 1, true), null);
   assert.equal(countdownCueSecond(3, null, false), null);
+});
+
+test("fractional teaching ticks complete the final exercise at the class deadline", () => {
+  const movements = Array.from({ length: 50 }, () => ({ duration: 60 }));
+  const savedAt = 1_000_000;
+  let position = { movementIndex: 0, remainingSeconds: 60 };
+  position = advanceTeachingClock(position, movements, 58_317);
+  position = recoverTeachingPosition({ ...position, held: true, savedAt }, movements, savedAt + 120_000);
+  position = advanceTeachingClock(position, movements, 1_683);
+  assert.deepEqual(position, { movementIndex: 1, remainingSeconds: 60 });
+  position = advanceTeachingClock(position, movements, 2_940_000);
+  assert.deepEqual(position, { movementIndex: 49, remainingSeconds: 0 });
 });
 
 test("interrupted teaching resumes at the elapsed movement position", () => {
