@@ -7,6 +7,7 @@ export const WORKSPACE_BACKUP_VERSION = 1;
 type BackupAccount = {
   email: string;
   role: string;
+  authUserId?: string;
 };
 
 type BackupEnvelope = {
@@ -151,7 +152,7 @@ const isWorkspace = (value: unknown): value is Record<string, unknown> =>
   isRecord(value.account) &&
   isString(value.account.email) &&
   isString(value.account.role) &&
-  optionalStrings(value.account, ["name", "phone"]) &&
+  optionalStrings(value.account, ["name", "phone", "authUserId"]) &&
   isPlan(value.plan) &&
   typeof value.hasActiveDraft === "boolean" &&
   Array.isArray(value.savedPlans) &&
@@ -171,6 +172,29 @@ const isWorkspace = (value: unknown): value is Record<string, unknown> =>
   (value.activeTeachingSession === undefined || (isRecord(value.activeTeachingSession) &&
     isPlan(value.activeTeachingSession.plan) && isRecoverableTeachingSession(value.activeTeachingSession))) &&
   isPreferences(value.instructorPreferences);
+
+const workspaceCollections = [
+  ["savedPlans", isPlan],
+  ["sessionHistory", isSession],
+  ["schedule", isScheduleSlot],
+  ["libraryMovements", isLibraryMovement],
+  ["recentlyDeleted", isRecentlyDeletedItem],
+  ["deletedMovementIds", isString],
+  ["favourites", isString],
+] as const;
+
+export const isSharedWorkspaceSnapshot = (value: unknown): value is Record<string, unknown> => {
+  if (!isRecord(value)) return false;
+  // A workspace provisioned by Auth starts with an empty snapshot.
+  if (Object.keys(value).length === 0) return true;
+  if (!isPlan(value.plan)) return false;
+  if (value.account !== undefined && (!isRecord(value.account) ||
+      !optionalStrings(value.account, ["email", "name", "role", "phone", "authUserId"]))) return false;
+  return workspaceCollections.every(([key, isItem]) => {
+    const entries = value[key];
+    return entries === undefined || (Array.isArray(entries) && entries.every(isItem));
+  });
+};
 
 export const parseWorkspaceBackup = <T>(
   raw: string,
@@ -203,8 +227,11 @@ export const parseWorkspaceBackup = <T>(
     );
 
   const backupAccount = parsed.workspace.account as BackupAccount;
+  const sameAccount = backupAccount.authUserId && expectedAccount.authUserId
+    ? backupAccount.authUserId === expectedAccount.authUserId
+    : backupAccount.email.toLowerCase() === expectedAccount.email.toLowerCase();
   if (
-    backupAccount.email.toLowerCase() !== expectedAccount.email.toLowerCase() ||
+    !sameAccount ||
     backupAccount.role !== expectedAccount.role
   )
     throw new WorkspaceBackupError(

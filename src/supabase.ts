@@ -3,6 +3,7 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { Platform } from "react-native";
 import * as SecureStore from "expo-secure-store";
 import { randomUUID } from "expo-crypto";
+import { hasAuthTokensInQuery } from "./authLinks";
 import { createSecureSessionStorage } from "./sessionStorage";
 
 const supabaseUrl = process.env.EXPO_PUBLIC_SUPABASE_URL?.trim();
@@ -13,7 +14,7 @@ export const supabaseConfigured = Boolean(
   supabaseUrl && supabasePublishableKey,
 );
 
-// Supabase removes the callback fragment as soon as it validates the session.
+// Capture the callback before Supabase can remove its fragment.
 let initialWebAuthUrl =
   supabaseConfigured && Platform.OS === "web" && typeof window !== "undefined"
     ? window.location.href
@@ -41,7 +42,11 @@ export const supabase: SupabaseClient | null = supabaseConfigured
         storage: authStorage,
         autoRefreshToken: true,
         persistSession: true,
-        detectSessionInUrl: Platform.OS === "web",
+        detectSessionInUrl: Platform.OS === "web"
+          ? (url, params) => !hasAuthTokensInQuery(url.href) && params.type !== "recovery" && Boolean(
+              params.access_token || params.error || params.error_description || params.error_code,
+            )
+          : false,
       },
     })
   : null;
@@ -54,13 +59,41 @@ export const requireSupabase = (): SupabaseClient => {
   return supabase;
 };
 
-export const deleteCurrentAccount = async () => {
-  const { error } = await requireSupabase().rpc("delete_my_account");
+export const sessionForAccount = async (userId: string | undefined) => {
+  const { data, error } = await requireSupabase().auth.getSession();
+  if (error) throw error;
+  if (!userId || data.session?.user.id !== userId)
+    throw new Error("Sign in again to continue with this account.");
+  return data.session;
+};
+
+// Account operations must use their own session even if another tab signs in.
+export const createIsolatedAuth = () => {
+  requireSupabase();
+  return createClient(supabaseUrl!, supabasePublishableKey!, {
+    auth: {
+      storageKey: `blush-bodies-operation-${randomUUID()}`,
+      persistSession: false,
+      autoRefreshToken: false,
+      detectSessionInUrl: false,
+    },
+  }).auth;
+};
+
+export const deleteCurrentAccount = async (accessToken: string) => {
+  const { error } = await requireSupabase()
+    .rpc("delete_my_account")
+    .setHeader("Authorization", `Bearer ${accessToken}`);
   if (error) throw error;
 };
 
-export const signOutCurrentDevice = async () => {
+export const signOutCurrentDevice = async (expectedUserId?: string) => {
   const { auth } = requireSupabase();
+  if (expectedUserId) {
+    const { data, error } = await auth.getSession();
+    if (error) throw error;
+    if (data.session?.user.id !== expectedUserId) return;
+  }
   const { error } = await auth.signOut({ scope: "local" });
   // A network error can follow successful removal of this device's session.
   if (error) {

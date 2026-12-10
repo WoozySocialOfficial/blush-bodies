@@ -7,13 +7,13 @@ type DeletedMovementImage =
 export const isOwnedMovementImageUri = (
   uri: string | undefined,
   documentDirectory: string | null,
-) =>
-  Boolean(
-    uri &&
-      documentDirectory &&
-      uri.startsWith(`${documentDirectory}movement-images/`) &&
-      uri.length > `${documentDirectory}movement-images/`.length,
-  );
+): uri is string => {
+  if (!uri || !documentDirectory) return false;
+  const directory = `${documentDirectory}movement-images/`;
+  if (!uri.startsWith(directory)) return false;
+  // The picker and restore both create files directly in this directory.
+  return /^[a-z0-9_-][a-z0-9._-]*$/i.test(uri.slice(directory.length));
+};
 
 export const referencedMovementImageUris = ({
   libraryMovements,
