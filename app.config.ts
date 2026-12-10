@@ -15,6 +15,18 @@ export default ({ config }: ConfigContext) => {
   const url = process.env.EXPO_PUBLIC_SUPABASE_URL?.trim();
   const key = process.env.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY?.trim();
   const hostedBuild = Boolean(process.env.RAILWAY_ENVIRONMENT_ID || process.env.EAS_BUILD === "true");
+  const authOrigin = process.env.EXPO_PUBLIC_AUTH_WEB_ORIGIN?.trim();
+  const turnstileSiteKey = process.env.EXPO_PUBLIC_TURNSTILE_SITE_KEY?.trim();
+
+  if (authOrigin && !/^https:\/\/[a-z\d.-]+\/?$/i.test(authOrigin)) {
+    throw new Error("EXPO_PUBLIC_AUTH_WEB_ORIGIN must be an HTTPS origin without a path.");
+  }
+  if (turnstileSiteKey && !/^[a-z\d_-]{10,80}$/i.test(turnstileSiteKey)) {
+    throw new Error("EXPO_PUBLIC_TURNSTILE_SITE_KEY must contain the public Turnstile site key.");
+  }
+  if (hostedBuild && turnstileSiteKey && /^[123]x0{15,}/.test(turnstileSiteKey)) {
+    throw new Error("Use a site-specific Turnstile key for hosted builds.");
+  }
 
   if (key && !isPublicSupabaseKey(key)) {
     throw new Error("EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY must be a Supabase publishable or legacy anon key.");

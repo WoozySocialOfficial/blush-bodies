@@ -1,4 +1,6 @@
 import { StatusBar } from "expo-status-bar";
+// cspell:words footbar
+import { AuthCaptchaError, AuthCaptchaProvider, useAuthCaptcha, useAuthCaptchaDialog } from "./src/AuthCaptcha";
 import { additionalMovements, retiredMovementIds } from "./src/catalogue";
 import { reformerMovements } from "./src/reformerCatalogue";
 import { reformerReferenceMovements } from "./src/reformerReferenceCatalogue";
@@ -84,7 +86,7 @@ import {
 } from "./src/recentlyDeleted";
 import {
   PHASES, bookingMatchesPlan, classDurationMinutes, classTypeForEquipment, fillMissingPlanCues, fitPhaseTiming, insertMovement, mergeLibraryCatalog, movementAddition, movementCompatibility, movementDurationSeconds, movementEquipment, movementSourceId, nextPlanningPhase,
-  orderMovementsByPosition, phaseRemaining, phaseTarget, phaseTotal,
+  movementPositions, orderMovementsByPosition, phaseRemaining, phaseTarget, phaseTotal, transitionCue,
   planLevel, positionGroup, sameSequenceSection, sequenceForTeaching,
   suggestMovements, syncMovementImage, updatePlanSequence, classReadiness, inspectClassReadiness, selectionDuration, sideLabel, workingSide,
   hasReformerRounds, reformerRounds, reformerRoundRemaining, reformerRoundSeconds,
@@ -574,17 +576,7 @@ const C = {
   darkCard: "#322C2E",
   white: "#FFFFFF",
 };
-const MOVEMENT_POSITIONS = [
-  "Standing",
-  "Seated",
-  "Kneeling",
-  "Hands & knees",
-  "Side-lying",
-  "Left side-lying",
-  "Right side-lying",
-  "Supine",
-  "Prone",
-];
+const MOVEMENT_POSITIONS = [...movementPositions, "Left side-lying", "Right side-lying"];
 type DialogAction = {
   text: string;
   style?: "cancel" | "destructive";
@@ -3539,6 +3531,7 @@ function Classes({
   const editingSource = draftMovement
     ? library.find((item) => item.id === movementSourceId(draftMovement))
     : undefined;
+  const editingSide = draftMovement && workingSide(draftMovement);
   const allowedPhases = draftMovement?.round ? [draftMovement.phase] : editingSource?.phases?.length
     ? [...new Set<Phase>([draftMovement!.phase, ...editingSource.phases])]
     : PHASES;
@@ -3582,9 +3575,9 @@ function Classes({
       actions.push({ text: "Review Movement", onPress: () => reviewMovement(source, movement.phase) });
     if (canMoveEarlier(index)) actions.push({ text: "Move Earlier", onPress: () => move(index, index - 1) });
     if (canMoveLater(index)) actions.push({ text: "Move Later", onPress: () => move(index, index + 1) });
+    if (!movement.kind) actions.push({ text: "Replace Movement", onPress: () => replace(index) });
     actions.push(
-      { text: "Replace Movement", onPress: () => replace(index) },
-      { text: "Remove Movement", onPress: () => remove(index), style: "destructive" },
+      { text: movement.kind ? "Remove Transition" : "Remove Movement", onPress: () => remove(index), style: "destructive" },
       { text: "Cancel", style: "cancel" },
     );
     showAlert(movementLabel(plan.movements[index]), "", actions, List);
@@ -3725,7 +3718,7 @@ function Classes({
             <Pressable onPress={() => applyChange(fittedPhase)}
               style={s.addMovementButton} accessibilityRole="button"
               accessibilityLabel={`Fit ${phase.toLowerCase()} to ${fmt(phaseTarget(phase, classType))}`}>
-              <Text style={s.addMovementText}>Fit to {fmt(phaseTarget(phase, classType))}</Text>
+              <Text style={s.addMovementText}>Use 3:00 Exercises</Text>
             </Pressable>
           ) : null}
         </View>
@@ -3745,6 +3738,9 @@ function Classes({
           {!round && movement.round && movement.round !== plan.movements[index - 1]?.round ? (
             <Text style={s.blockTitle} accessibilityRole="header">Main · Round {movement.round}</Text>
           ) : null}
+          {!movement.kind && transitionCue(plan.movements[index - 1], movement) ? (
+            <Text style={s.sequenceNotice}>{transitionCue(plan.movements[index - 1], movement)}</Text>
+          ) : null}
           <Animated.View
             onLayout={(event) => drag.layout(index, movement.id, event.nativeEvent.layout)}
             style={[s.move, drag.position?.from === index && [
@@ -3762,14 +3758,14 @@ function Classes({
             ) : null}
             <Pressable onPress={() => beginEdit(index)} style={s.editorMain}
               accessibilityRole="button" accessibilityLabel={`Edit ${movementLabel(movement)}`}>
-              <View style={s.sequenceThumbnail}>
+              {!movement.kind ? <View style={s.sequenceThumbnail}>
                 <MovementVisual
                   movement={movement}
                   style={s.sequenceThumbnailImage}
                   label={`${movementLabel(movement)} sequence preview`}
                   resizeMode="cover"
                 />
-              </View>
+              </View> : null}
               <View style={s.flex}>
                 <Text style={s.moveTitle}>{movement.title}</Text>
                 {pendingMovementIds.has(movementSourceId(movement)) ? (
@@ -3779,6 +3775,10 @@ function Classes({
                 <Text style={s.sub}>
                   {movement.position} · {fmt(movement.duration)}
                 </Text>
+                {movement.kind ? <Text style={s.sub}>{movement.cue}</Text> : null}
+                {movement.reformerSetup ? <Text style={s.sub}>
+                  {[...movement.reformerSetup.equipment, `Springs: ${movement.reformerSetup.springs}`].join(" · ")}
+                </Text> : null}
               </View>
             </Pressable>
               <Pressable onPress={() => openMovementActions(index)} style={s.editorUndo}
@@ -3895,12 +3895,12 @@ function Classes({
                   }}
                   style={s.formInput}
                 />
-                {(draftMovement.requiresPair || workingSide(draftMovement) ||
+                {(draftMovement.requiresPair || (editingSide && editingSide !== "both") ||
                   library.find((item) => item.id === movementSourceId(draftMovement))?.sideMode === "paired") ? (
                   <>
                     <Text style={s.label}>PARTICIPANT WORKING SIDE</Text>
                     <View style={s.options}>
-                      {(["left", "right", "alternating"] as WorkingSide[]).map((side) => (
+                      {(["right", "left", "alternating"] as WorkingSide[]).map((side) => (
                         <Pressable key={side} accessibilityRole="radio" accessibilityState={{ checked: workingSide(draftMovement) === side }}
                           onPress={() => setDraftMovement({ ...draftMovement, side,
                             position: positionGroup(draftMovement.position) === "Side-lying" && side !== "alternating"
@@ -4468,6 +4468,9 @@ function Details({
               <Pill label={movement.equipment} />
               <Pill label={movement.position} />
             </View>
+            {movement.reformerSetup ? <Text style={s.sub}>
+              {[...movement.reformerSetup.equipment, `Springs: ${movement.reformerSetup.springs}`].join(" · ")}
+            </Text> : null}
             <View style={s.detailFactRow}>
               <View style={s.detailFactIcon}>
                 <Clock3 size={17} color={C.rose} />
@@ -4541,7 +4544,7 @@ function Details({
             <Text style={s.sub}>{plan.brief.program} / {targetRound ? `Round ${targetRound}` : phase}</Text>
             <Text style={planIssue || addIssue ? s.planningWarning : s.sequenceNotice}>
               {planIssue ? `${movement.name}: ${planIssue}` : addIssue ?? (remaining < duration
-                ? `The app will adjust ${phase.toLowerCase()} timing to keep the phase on target.`
+                ? "This movement may need more time than the phase has available."
                 : `${fmt(remaining - duration)} remaining after this movement.`)}
             </Text>
           </>
@@ -5075,6 +5078,8 @@ function CustomMovement({
   const [formCheck, setFormCheck] = useState(initialMovement?.formCheck ?? "");
   const [phases, setPhases] = useState<Phase[]>(initialMovement?.phases ?? [initialPhase ?? "Main"]);
   const [sideMode, setSideMode] = useState<"together" | "paired" | "alternating">(initialMovement?.sideMode ?? "together");
+  const [springs, setSprings] = useState(initialMovement?.reformerSetup?.springs ?? "");
+  const [reformerAccessories, setReformerAccessories] = useState(initialMovement?.reformerSetup?.equipment.join(", ") ?? "");
   const [imageUri, setImageUri] = useState(initialMovement?.imageUri);
   const [error, setError] = useState("");
   const pendingImageUri = useRef<string | undefined>(undefined);
@@ -5171,6 +5176,13 @@ function CustomMovement({
       formCheck: formCheck.trim(),
       phases,
       sideMode,
+      reformerSetup: classType === "Reformer" ? {
+        group: initialMovement?.reformerSetup?.group ??
+          (/box/i.test(reformerAccessories) ? 2 : /kneel|plank/i.test(position) ? 3 :
+            position === "Standing" ? 4 : /strap/i.test(reformerAccessories) ? 1 : 0),
+        springs: springs.trim() || "Instructor sets",
+        equipment: movementEquipment(reformerAccessories),
+      } : undefined,
       reviewStatus: "reviewed",
     });
   };
@@ -5264,6 +5276,13 @@ function CustomMovement({
             placeholderTextColor={C.muted}
             style={s.formInput}
           />
+          {classType === "Reformer" ? <>
+            <Text style={s.label}>REFORMER SETUP</Text>
+            <TextInput value={reformerAccessories} onChangeText={setReformerAccessories}
+              accessibilityLabel="Reformer setup equipment" placeholder="Footbar, straps, box" style={s.formInput} />
+            <TextInput value={springs} onChangeText={setSprings}
+              accessibilityLabel="Spring setting" placeholder="Spring setting for your machine" style={s.formInput} />
+          </> : null}
           {classType ? <>
             <Text style={s.label}>{sideMode === "paired" ? "TIME PER SIDE" : "MOVEMENT TIME"}</Text>
             <View style={s.fixedDurationField}>
@@ -5903,6 +5922,7 @@ function DataSettings({
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [deletePassword, setDeletePassword] = useState("");
   const [deleteError, setDeleteError] = useState("");
+  const captchaDialog = useAuthCaptchaDialog();
   const confirmReset = () => confirmAction({
     title: sharedWorkspace ? "Clear local cache?" : "Permanently delete your account?",
     message: sharedWorkspace
@@ -6031,9 +6051,9 @@ function DataSettings({
             <Text style={s.dangerText}>Delete Account</Text>
           </Pressable>
           {confirmingDelete ? (
-            <Modal transparent animationType="fade" onRequestClose={cancelDelete}>
+            <Modal transparent animationType="fade" onRequestClose={captchaDialog?.cancel ?? cancelDelete}>
               <View style={[s.choiceBackdrop, s.confirmationBackdrop]}>
-                <ScrollView
+                {captchaDialog?.content ?? (<ScrollView
                   style={s.confirmationCard}
                   contentContainerStyle={s.confirmationContent}
                   onAccessibilityEscape={cancelDelete}
@@ -6078,7 +6098,7 @@ function DataSettings({
                     </Pressable>
                     {deleting ? null : <Outline label="Cancel" onPress={cancelDelete} />}
                   </View>
-                </ScrollView>
+                </ScrollView>)}
               </View>
             </Modal>
           ) : null}
@@ -6610,7 +6630,7 @@ function TeachingSession({
           veryCompactTeachingView && s.movementCardTitleVeryCompact,
         ]}>{current.title}</Text>
         {sideLabel(current) ? <Text style={[s.sub, s.movementWorkingSide]}>Participant · {sideLabel(current)}</Text> : null}
-        <View
+        {!current.kind ? <View
           style={[
             s.movementArtwork,
             currentUsesManualArtwork && s.movementArtworkManual,
@@ -6625,8 +6645,14 @@ function TeachingSession({
             label={`Demonstration image for ${current.title}`}
             resizeMode="contain"
           />
-        </View>
-        {preferences.teachingMode === "Guided" ? (
+        </View> : null}
+        {current.reformerSetup ? <Text style={s.sub}>
+          {[...current.reformerSetup.equipment, `Springs: ${current.reformerSetup.springs}`].join(" · ")}
+        </Text> : null}
+        {transitionCue(movements[index - 1], current) ? (
+          <Text style={s.sequenceNotice}>{transitionCue(movements[index - 1], current)}</Text>
+        ) : null}
+        {current.kind || preferences.teachingMode === "Guided" ? (
           <View style={[s.movementCue, veryCompactTeachingView && s.movementCueVeryCompact]}>
             <Text style={[s.label, s.movementCueLabel]}>COACHING CUE</Text>
             <Text style={[s.movementCueText, veryCompactTeachingView && s.movementCueTextVeryCompact]}>
@@ -6760,6 +6786,7 @@ function TeachingSession({
 
 function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => void }) {
   const { confirmAction, showAlert } = useAppDialog();
+  const getCaptchaToken = useAuthCaptcha();
   const { width } = useWindowDimensions();
   const [screen, setScreen] = useState<Screen>("welcome");
   const [signupReturnScreen, setSignupReturnScreen] = useState<
@@ -7090,10 +7117,18 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
           }
         }
       } catch (error) {
-        if (generation === saveGeneration.current && workspaceErrorMessage(error) !== "Workspace review is needed.")
-          setPersistenceError(cachedLocally
-            ? "Saved on this device. Cloud sync is pending and will retry automatically."
-            : "Could not save on this device. Keep the app open while saving retries.");
+        const message = workspaceErrorMessage(error);
+        if (generation === saveGeneration.current && message !== "Workspace review is needed.") {
+          if (cachedLocally && message === "Workspace data exceeds the 8 MB sync limit") {
+            setPersistenceError("Saved on this device. This workspace is too large to sync. Export a backup before removing large photos or old plans.");
+          } else if (cachedLocally && message === "Workspace data is invalid") {
+            setPersistenceError("Saved on this device. Some workspace data could not sync. Export a backup from App Data & Reset.");
+          } else {
+            setPersistenceError(cachedLocally
+              ? "Saved on this device. Cloud sync is pending and will retry automatically."
+              : "Could not save on this device. Keep the app open while saving retries.");
+          }
+        }
         throw error;
       }
       if (isCurrentWorkspace()) {
@@ -8404,7 +8439,9 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
         const { data, error } = await client.auth.signInWithPassword({
           email,
           password,
+          options: { captchaToken: await getCaptchaToken() },
         });
+        if (error?.code === "captcha_failed") return "The security check expired or failed. Please try again.";
         if (error || !data.user) {
           const blockedUntil = recordSignInFailure(attemptKey);
           return blockedUntil
@@ -8438,8 +8475,8 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
       setSignedIn(true);
       setScreen("home");
       return null;
-    } catch {
-      return "Account verification is unavailable. Please try again.";
+    } catch (error) {
+      return error instanceof AuthCaptchaError ? error.message : "Account verification is unavailable. Please try again.";
     }
   };
   const openDemoWorkspace = async () => {
@@ -8467,6 +8504,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
           email: newAccount.email,
           password,
           options: {
+            captchaToken: await getCaptchaToken(),
             emailRedirectTo: currentAuthRedirectUrl(),
             data: {
               full_name: newAccount.name,
@@ -8511,8 +8549,8 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
       setSignedIn(true);
       setScreen("home");
       return null;
-    } catch {
-      return "The account could not be created. Please try again.";
+    } catch (error) {
+      return error instanceof AuthCaptchaError ? error.message : "The account could not be created. Please try again.";
     }
   };
   const changePassword = async (
@@ -8529,6 +8567,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
           const { data: verified, error: verificationError } = await auth.signInWithPassword({
             email: account.email,
             password: currentPassword,
+            options: { captchaToken: await getCaptchaToken() },
           });
           if (verificationError?.code === "invalid_credentials") return "The current password is incorrect.";
           if (verificationError) return verificationError.message;
@@ -8573,8 +8612,8 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
       await writeCredentials(nextCredentials);
       signInAttempts.delete(signInAttemptKey(account.role, account.email));
       return null;
-    } catch {
-      return "The password could not be updated. Please try again.";
+    } catch (error) {
+      return error instanceof AuthCaptchaError ? error.message : "The password could not be updated. Please try again.";
     }
   };
   const requestRemotePasswordReset = async (
@@ -8587,12 +8626,12 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     try {
       const { error } = await requireSupabase().auth.resetPasswordForEmail(
         normalizedEmail,
-        { redirectTo: currentAuthRedirectUrl() },
+        { redirectTo: currentAuthRedirectUrl(), captchaToken: await getCaptchaToken() },
       );
       if (error) throw error;
       return null;
     } catch (error) {
-      return passwordResetErrorMessage(error);
+      return error instanceof AuthCaptchaError ? error.message : passwordResetErrorMessage(error);
     }
   };
   const updateRecoveredPassword = async (
@@ -8621,6 +8660,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
         const { data: next, error: signInError } = await auth.signInWithPassword({
           email: recoveredUser.email,
           password,
+          options: { captchaToken: await getCaptchaToken() },
         });
         if (signInError || next.user?.id !== recoveredUser.id) throw signInError ?? new Error("Sign in again.");
         await connectRemoteAccount(next.user);
@@ -9005,7 +9045,9 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
       const session = await sessionForAccount(account.authUserId);
       const auth = createIsolatedAuth();
       try {
-        const { data, error } = await auth.signInWithPassword({ email: account.email, password });
+        const { data, error } = await auth.signInWithPassword({
+          email: account.email, password, options: { captchaToken: await getCaptchaToken(true) },
+        });
         if (error?.code === "invalid_credentials") return "The current password is incorrect.";
         if (error?.status === 429) return "Too many attempts. Wait a moment and try again.";
         if (error || !data.session || data.user?.id !== session.user.id)
@@ -9029,8 +9071,8 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
       });
       setScreen("signin");
       return null;
-    } catch {
-      return "Account deletion could not be confirmed. Check your connection and try again.";
+    } catch (error) {
+      return error instanceof AuthCaptchaError ? error.message : "Account deletion could not be confirmed. Check your connection and try again.";
     } finally {
       accountDeletionInProgress.current = false;
     }
@@ -9173,13 +9215,14 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
           if (!/^\S+@\S+\.\S+$/.test(email)) return "Enter your account email first.";
           try {
             const { error } = await requireSupabase().auth.resend({
-              type: "signup", email, options: { emailRedirectTo: currentAuthRedirectUrl() },
+              type: "signup", email,
+              options: { emailRedirectTo: currentAuthRedirectUrl(), captchaToken: await getCaptchaToken() },
             });
             if (error) return "The verification email could not be requested. Please try again shortly.";
             showAlert("Check your email", "If verification is pending, check your inbox and junk folder for a new link.");
             return null;
-          } catch {
-            return "The verification service is unavailable. Please try again.";
+          } catch (error) {
+            return error instanceof AuthCaptchaError ? error.message : "The verification service is unavailable. Please try again.";
           }
         }}
         allowSandboxReset={ALLOW_SANDBOX_PASSWORD_RESET && !supabaseConfigured}
@@ -11331,7 +11374,9 @@ export default function App() {
           ]}
         >
           <AppDialogProvider>
-            <BlushBodiesApp setWideLayout={setWideLayout} />
+            <AuthCaptchaProvider>
+              <BlushBodiesApp setWideLayout={setWideLayout} />
+            </AuthCaptchaProvider>
           </AppDialogProvider>
         </View>
       </GestureHandlerRootView>

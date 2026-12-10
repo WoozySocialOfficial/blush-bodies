@@ -64,7 +64,7 @@ export const authRedirectUrl = (
 ) =>
   platform === "web" && webOrigin
     ? `${webOrigin.replace(/\/$/, "")}/`
-    : `${APP_WEB_ORIGIN}/`;
+    : `${(process.env.EXPO_PUBLIC_AUTH_WEB_ORIGIN?.trim() || APP_WEB_ORIGIN).replace(/\/$/, "")}/`;
 
 export const passwordResetErrorMessage = (error: unknown) => {
   const authError =

@@ -1,4 +1,4 @@
-import { movementDurationSeconds, type LibraryMovement, type Phase } from "./planning.ts";
+import { movementDurationSeconds, positionGroup, type LibraryMovement, type Phase } from "./planning.ts";
 import { reformerStarterFormChecks } from "./movementFormChecks.ts";
 // cspell:words footbar
 
@@ -81,7 +81,7 @@ const starterExercises: ReformerExercise[] = [
 export const reformerMovements: LibraryMovement[] = starterExercises.map(({ id, name, position, phase, cue, sideMode }) => ({
   id: `reformer-${id}`,
   name,
-  position,
+  position: positionGroup(position),
   equipment: "Reformer",
   level: "Beginner",
   duration: movementDurationSeconds("Reformer"),
@@ -89,6 +89,12 @@ export const reformerMovements: LibraryMovement[] = starterExercises.map(({ id, 
   cues: [cue],
   formCheck: reformerStarterFormChecks[id],
   sideMode: sideMode ?? "together",
+  reformerSetup: {
+    group: phase === "Cool-down" ? 5 : /arm-press|frog-press|leg-circles|seated-/.test(id) ? 1 : 0,
+    springs: "Instructor sets",
+    equipment: /arm-press|frog-press|leg-circles|seated-/.test(id) ? ["Straps"]
+      : /breathing|pelvic-tilts|closing-breath/.test(id) ? [] : ["Footbar"],
+  },
   reviewStatus: "reviewed",
-  catalogueVersion: "reformer-catalogue-v1",
+  catalogueVersion: "reformer-catalogue-v2",
 }));
