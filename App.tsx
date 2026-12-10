@@ -10,7 +10,7 @@ import {
   hasRepeatedReformerRounds, isLegacyReformerPlan, replaceCatalogueMovement,
 } from "./src/cataloguePlanning";
 import {
-  advanceTeachingPosition,
+  advanceTeachingClock,
   countdownCueSecond,
   isRecoverableTeachingSession,
   recoverTeachingPosition,
@@ -6431,10 +6431,15 @@ function TeachingSession({
     () => sequenceForTeaching(plan),
     [plan.movements, plan.sequenceMode],
   );
-  const restored = useMemo(
-    () => recoverTeachingPosition(session, movements, Math.min(Date.now(), session.savedAt + Math.max(0, limitMs - savedActiveMs))),
-    [session, movements, limitMs, savedActiveMs],
-  );
+  const [restored] = useState(() => {
+    const sinceCheckpoint = session.held ? 0 : Math.max(0, Date.now() - session.savedAt);
+    const activeMilliseconds = Math.min(limitMs, savedActiveMs + sinceCheckpoint);
+    const position = recoverTeachingPosition(session, movements, session.savedAt);
+    return {
+      ...advanceTeachingClock(position, movements, Math.max(0, activeMilliseconds - savedActiveMs)),
+      activeMilliseconds,
+    };
+  });
   const [held, setHeld] = useState(session.held);
   const [index, setIndex] = useState(restored.movementIndex);
   const [startedAt] = useState(session.startedAt);
@@ -6450,7 +6455,7 @@ function TeachingSession({
   const lastCountdownCue = useRef<number | null>(null);
   const indexRef = useRef(restored.movementIndex);
   const moveTimeRef = useRef(restored.remainingSeconds);
-  const lastTickAt = useRef(Date.now());
+  const movementClockAt = useRef(restored.activeMilliseconds);
   const updateCountdowns = useRef<UpdateTeachingTime>(null);
   const cardOffset = useRef(new Animated.Value(0)).current;
   const cardOpacity = useRef(new Animated.Value(1)).current;
@@ -6467,12 +6472,29 @@ function TeachingSession({
     activeMs.current = activeAt(now);
     runningSince.current = running ? now : null;
   };
+  const advanceMovementClock = (now: number) => {
+    const active = Math.min(limitMs, activeAt(now));
+    const elapsed = Math.max(0, active - movementClockAt.current);
+    const next = advanceTeachingClock({
+      movementIndex: indexRef.current, remainingSeconds: moveTimeRef.current,
+    }, movements, elapsed);
+    const movementChanged = next.movementIndex !== indexRef.current;
+    movementClockAt.current = active;
+    indexRef.current = next.movementIndex;
+    moveTimeRef.current = next.remainingSeconds;
+    updateCountdowns.current?.(displayTime(next.remainingSeconds, now));
+    if (movementChanged) {
+      lastCountdownCue.current = null;
+      setIndex(next.movementIndex);
+    }
+    return movementChanged;
+  };
   const saveCheckpoint = (
     movementIndex: number,
     remainingSeconds: number,
     isHeld: boolean,
+    now: number,
   ) => {
-    const now = Date.now();
     checkpoint({
       ...session,
       plan,
@@ -6503,13 +6525,14 @@ function TeachingSession({
       }),
     ]).start(() => {
       if (endingRef.current) return;
+      const now = Date.now();
       const remainingSeconds = movements[safe].duration;
       indexRef.current = safe;
       moveTimeRef.current = remainingSeconds;
-      updateCountdowns.current?.(displayTime(remainingSeconds));
+      updateCountdowns.current?.(displayTime(remainingSeconds, now));
       setIndex(safe);
-      lastTickAt.current = Date.now();
-      saveCheckpoint(safe, remainingSeconds, runningSince.current === null);
+      movementClockAt.current = Math.min(limitMs, activeAt(now));
+      saveCheckpoint(safe, remainingSeconds, runningSince.current === null, now);
       cardOffset.setValue(52);
       Animated.parallel([
         Animated.timing(cardOffset, {
@@ -6592,34 +6615,23 @@ function TeachingSession({
     });
   };
   useEffect(() => {
-    lastTickAt.current = Date.now();
     const tick = () => {
       const now = Date.now();
       if (endingRef.current) return;
       const atLimit = remainingAt(now) === 0;
       if (runningSince.current === null && !atLimit) return;
-      const cutoff = now - Math.max(0, activeAt(now) - limitMs);
-      const elapsedSeconds = Math.max(0, Math.floor((cutoff - lastTickAt.current) / 1000));
-      const { movementIndex: nextIndex, remainingSeconds } = advanceTeachingPosition({
-        movementIndex: indexRef.current, remainingSeconds: moveTimeRef.current,
-      }, movements, elapsedSeconds);
-
-      const movementChanged = nextIndex !== indexRef.current;
-      updateCountdowns.current?.(displayTime(remainingSeconds, now));
-      lastTickAt.current += elapsedSeconds * 1000;
-      indexRef.current = nextIndex;
-      moveTimeRef.current = remainingSeconds;
+      const movementChanged = advanceMovementClock(now);
+      const nextIndex = indexRef.current;
+      const remainingSeconds = moveTimeRef.current;
       if (atLimit) {
         end(nextIndex === movements.length - 1 && remainingSeconds === 0, true);
         return;
       }
       if (movementChanged) {
-        lastCountdownCue.current = null;
-        setIndex(nextIndex);
-        saveCheckpoint(nextIndex, remainingSeconds, false);
+        saveCheckpoint(nextIndex, remainingSeconds, false, now);
       }
       const cueSecond = countdownCueSecond(
-        remainingSeconds,
+        Math.ceil(remainingSeconds),
         lastCountdownCue.current,
         preferences.countdownSound,
       );
@@ -6654,16 +6666,18 @@ function TeachingSession({
     if (endingRef.current || remainingAt(Date.now()) === 0) return;
     const nextHeld = !held;
     const now = Date.now();
+    advanceMovementClock(now);
     setRunning(!nextHeld, now);
     setHeld(nextHeld);
-    lastTickAt.current = now;
-    saveCheckpoint(indexRef.current, moveTimeRef.current, nextHeld);
+    saveCheckpoint(indexRef.current, moveTimeRef.current, nextHeld, now);
   };
   const pauseAndExit = () => {
     if (endingRef.current || remainingAt(Date.now()) === 0) return;
-    setRunning(false, Date.now());
+    const now = Date.now();
+    advanceMovementClock(now);
+    setRunning(false, now);
     setHeld(true);
-    saveCheckpoint(indexRef.current, moveTimeRef.current, true);
+    saveCheckpoint(indexRef.current, moveTimeRef.current, true, now);
     exit();
   };
   const upcoming = movements[index + 1];
@@ -9701,7 +9715,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
               setCalendarOfferId(undefined);
               openSchedule("generated");
             }}
-            back={() => backFromPlanner(() => select("classes"))}
+            back={() => select("classes")}
             edit={(phase) => {
               setEditorPhase(phase ?? "Warm-up");
               setScreen("editor");
