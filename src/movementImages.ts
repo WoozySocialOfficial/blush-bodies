@@ -18,7 +18,7 @@ export const isOwnedMovementImageUri = (
 export const referencedMovementImageUris = ({
   libraryMovements,
   currentPlan,
-  draftPlan,
+  draftPlans = [],
   savedPlans,
   activePlan,
   sequenceHistory = [],
@@ -26,7 +26,7 @@ export const referencedMovementImageUris = ({
 }: {
   libraryMovements: MovementImage[];
   currentPlan: MovementImagePlan;
-  draftPlan?: MovementImagePlan;
+  draftPlans?: MovementImagePlan[];
   savedPlans: MovementImagePlan[];
   activePlan?: MovementImagePlan;
   sequenceHistory?: MovementImagePlan[];
@@ -41,7 +41,7 @@ export const referencedMovementImageUris = ({
 
   libraryMovements.forEach(addMovement);
   addPlan(currentPlan);
-  addPlan(draftPlan);
+  draftPlans.forEach(addPlan);
   savedPlans.forEach(addPlan);
   addPlan(activePlan);
   sequenceHistory.forEach(addPlan);

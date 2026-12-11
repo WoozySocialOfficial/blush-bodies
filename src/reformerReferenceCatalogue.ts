@@ -676,6 +676,29 @@ const setupBySeries: Record<string, [number, string[]]> = {
   "Reformer Stretching": [5, ["Footbar"]],
 };
 
+// The reference manual gives machine-specific codes for Beginner and Intermediate only.
+const springCodeGroups: [string, string | undefined, number[]][] = [
+  ["GRB", "GRR", [20, 22, 23]],
+  ["RBY", "RRY", [24, 25, 26, 27]],
+  ["RRY", "RBY", [30]],
+  ["RR", "RB", [31]],
+  ["B", "BY", [33, 34, 35, 36, 37, 39, 40, 41, 42, 43, 44, 45, 47, 48, 49, 51, 52, 54, 55, 56, 62,
+    100, 101, 102, 139, 140, 141, 143, 144, 145, 146, 147, 148, 149, 151, 152, 153, 154, 155]],
+  ["R", "RY", [57, 74, 75, 76, 77, 78, 79, 80]],
+  ["Y/B", undefined, [59, 60]],
+  ["Y", "B", [63, 64, 65, 66, 67, 69, 70, 71]],
+  ["RBY", "GBY", [82, 83, 84, 86, 87, 88]],
+  ["RBY", "RB", [90, 91, 92]],
+  ["B", "Y", [94, 95, 96, 97, 98, 105, 106, 107, 109, 111, 112, 114, 115, 116, 121, 122, 123, 124, 126,
+    127, 128, 129, 130, 131]],
+  ["RB", "RY", [104]],
+  ["RY", "R", [110, 117, 118, 119]],
+  ["RBY", "RBY", [133, 134, 135, 136, 137]],
+  ["B", "B", [158, 159, 161, 162, 163]],
+];
+const springCodesByPage = new Map(springCodeGroups.flatMap(([Beginner, Intermediate, pages]) =>
+  pages.map((page) => [page, { Beginner, ...(Intermediate ? { Intermediate } : {}) }] as const)));
+
 export const reformerReferenceMovements: LibraryMovement[] = referenceSeries.flatMap(
   ({ name, position, level, phase, box, exercises }) => exercises.map((exercise) => ({
     id: `reformer-reference-${exercise.page}`,
@@ -696,6 +719,7 @@ export const reformerReferenceMovements: LibraryMovement[] = referenceSeries.fla
       document: "Contemporary Reformer Pilates Exercise Manual",
       page: exercise.page,
       reviewNote: exercise.reviewNote,
+      springCodes: springCodesByPage.get(exercise.page),
     },
   })),
 );

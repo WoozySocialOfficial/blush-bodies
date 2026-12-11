@@ -66,6 +66,7 @@ export type LibraryMovement = {
     document: string;
     page: number;
     reviewNote?: string;
+    springCodes?: Partial<Record<ClassLevel, string>>;
   };
   manual?: {
     document: string;
@@ -262,6 +263,8 @@ export const setupKey = (move: Pick<PlanMovement, "reformerSetup">) =>
     ...move.reformerSetup.equipment.map((item) => item.toLowerCase().trim()).sort(),
     move.reformerSetup.springs.toLowerCase().trim(),
   ].join("/") : "";
+export const reformerSetupChanges = (previous: PlanMovement | undefined, next: PlanMovement) =>
+  Boolean(next.reformerSetup && (!previous?.reformerSetup || setupKey(previous) !== setupKey(next)));
 const sideRank = (move: PlanMovement) => workingSide(move) === "right" ? 1 : workingSide(move) === "left" ? 2 : 0;
 const reformerPositions = ["Lying on back", "Side-lying", "Lying on front", "Seated", "4-point kneeling", "Kneeling", "Plank", "Standing"];
 const positionWithinSetup = (move: PlanMovement) => move.reformerSetup
@@ -301,10 +304,10 @@ export const orderMovementsByPosition = (movements: PlanMovement[]) => {
     return [...phaseMoves].sort((a, b) =>
       (a.round ?? 0) - (b.round ?? 0) ||
       flowRank(a) - flowRank(b) ||
-      setupKey(a).localeCompare(setupKey(b)) ||
       positionWithinSetup(a) - positionWithinSetup(b) ||
       groups.get(positionGroup(a.position))! - groups.get(positionGroup(b.position))! ||
       sideRank(a) - sideRank(b) ||
+      setupKey(a).localeCompare(setupKey(b)) ||
       families.get(a.pairId ?? movementSourceId(a))! -
         families.get(b.pairId ?? movementSourceId(b))!,
     );
@@ -364,7 +367,7 @@ const movementAdditionInRound = (plan: ClassPlan, movement: LibraryMovement, pha
   const card = matching[0];
   const side = card && workingSide(card);
   if (movement.sideMode === "paired" && matching.length === 1 && (side === "left" || side === "right"))
-    return { side: side === "left" ? "right" as const : "left" as const, seconds: card.duration, pairId: card.pairId, round };
+    return { side: side === "left" ? "right" as const : "left" as const, seconds: card.duration, partner: card, round };
   return null;
 };
 
@@ -396,6 +399,10 @@ export const insertMovement = (
   const sides: (WorkingSide | undefined)[] = movement.sideMode === "paired"
     ? selection === "both" ? ["right", "left"] : [selection]
     : [movement.sideMode === "alternating" ? "alternating" : "both"];
+  const referenceSpring = movement.reference?.springCodes?.[planLevel(plan)];
+  const setup = movement.reformerSetup;
+  const reformerSetup = addition.partner?.reformerSetup ?? (setup && setup.springs === "Instructor sets" && referenceSpring
+    ? { ...setup, springs: `Manual ${referenceSpring}` } : setup);
   const added = sides.map((side): PlanMovement => ({
     id: sides.length > 1 ? `${id}-${side}` : id,
     sourceMovementId: movement.id,
@@ -404,12 +411,13 @@ export const insertMovement = (
     position: movement.sideMode === "paired" && positionGroup(movement.position) === "Side-lying"
       ? side === "left" ? "Right side-lying" : "Left side-lying" : movement.position,
     duration: addition.seconds, phase, cue: movement.cues[0] ?? "", side,
-    ...(movement.reformerSetup ? { reformerSetup: movement.reformerSetup } : {}),
+    ...(reformerSetup ? { reformerSetup } : {}),
     ...(addition.round ? { round: addition.round } : {}),
     requiresPair: movement.sideMode === "paired",
-    pairId: movement.sideMode === "paired" ? addition.pairId ?? id : undefined,
+    pairId: movement.sideMode === "paired" ? addition.partner?.pairId ?? id : undefined,
   }));
-  const next = [...plan.movements];
+  const next = plan.movements.map((card) => card === addition.partner && !card.pairId
+    ? { ...card, pairId: id } : card);
   const lastInPhase = next.findLastIndex((move) => move.phase === phase && move.round === addition.round);
   const nextPhase = next.findIndex((move) => PHASES.indexOf(move.phase) > PHASES.indexOf(phase) ||
     (move.phase === phase && (move.round ?? 0) > (addition.round ?? 0)));
@@ -474,7 +482,7 @@ export const sequenceWarnings = (movements: PlanMovement[]) => {
   for (const move of exercises) {
     const side = workingSide(move);
     if (side !== "left" && side !== "right") continue;
-    const key = [move.phase, move.round, positionGroup(move.position), setupKey(move)].join("/");
+    const key = [move.phase, move.round, flowRank(move), positionGroup(move.position)].join("/");
     const block = sideBlocks.get(key) ?? { right: [], left: [], movedLeft: false, broken: false };
     if (side === "left") block.movedLeft = true;
     if (side === "right" && block.movedLeft) block.broken = true;
@@ -504,7 +512,7 @@ export const sequenceWarnings = (movements: PlanMovement[]) => {
         round = move.round;
       }
       const position = positionGroup(move.position);
-      const group = move.reformerSetup ? `${flowRank(move)}/${setupKey(move)}/${position}` : position;
+      const group = move.reformerSetup ? `${flowRank(move)}/${position}` : position;
       if (group !== previous && seen.has(group)) {
         const repeatedClassPosition = `The class returns to ${position.toLowerCase()} after leaving that position.`;
         const index = warnings.indexOf(repeatedClassPosition);
