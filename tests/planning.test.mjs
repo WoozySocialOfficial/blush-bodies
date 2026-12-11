@@ -306,6 +306,23 @@ test("shared snapshots accept a new workspace and validate existing planner reco
   assert.equal(isSharedWorkspaceSnapshot({ savedPlans: snapshot.savedPlans }), false);
 });
 
+test("workspace backups preserve Reformer spring settings and reject invalid setup data", () => {
+  const reformerSetup = { group: 1, springs: "Studio setting", equipment: ["Straps"] };
+  const source = reformerReferenceMovements[0];
+  const workspace = backupWorkspace({
+    plan: plan([{ ...movement("reformer-card"), reformerSetup }]),
+    libraryMovements: [source],
+  });
+  const raw = JSON.stringify(createWorkspaceBackupEnvelope(workspace));
+  assert.deepEqual(parseWorkspaceBackup(raw, workspace.account), JSON.parse(JSON.stringify(workspace)));
+  assert(isSharedWorkspaceSnapshot({ ...workspace, libraryMovements: reformerReferenceMovements }));
+  assert(!isSharedWorkspaceSnapshot({ plan: plan([{ ...movement("card"), reformerSetup: { ...reformerSetup, springs: 4 } }]) }));
+  assert(!isSharedWorkspaceSnapshot({
+    ...workspace,
+    libraryMovements: [{ ...source, reference: { ...source.reference, springCodes: { Beginner: 4 } } }],
+  }));
+});
+
 test("a processed email link leaves the browser URL without auth data", () => {
   assert.equal(withoutAuthLinkParameters("https://example.test/?view=home&refresh_token=test#type=recovery"),
     "https://example.test/?view=home");
@@ -1045,6 +1062,23 @@ test("manual additions prevent repeats and allow a matching side in the same pha
   assert.match(sequenceWarnings([...balanced, { ...left, id: "legacy-repeat" }])[0], /appears more than once/);
 });
 
+test("completing a legacy Reformer pair keeps the existing spring setting and links both sides", () => {
+  const setup = { group: 1, springs: "Studio setting", equipment: ["Straps"] };
+  const source = libraryMovement("reformer-side", {
+    equipment: "Reformer", sideMode: "paired", reformerSetup: { ...setup, springs: "Instructor sets" },
+  });
+  const original = {
+    ...movement("legacy-right", "Side-lying", "Main", 60),
+    sourceMovementId: source.id, side: "right", requiresPair: true, reformerSetup: setup,
+  };
+  const draft = plan([original], { brief: { ...plan().brief, equipment: ["Reformer"] } });
+  const cards = insertMovement(draft, source, "Main", "paired-card");
+  assert.deepEqual(cards.map(({ side, pairId, reformerSetup }) => [side, pairId, reformerSetup]), [
+    ["right", "paired-card", setup], ["left", "paired-card", setup],
+  ]);
+  assert.deepEqual(sequenceWarnings(cards), []);
+});
+
 const completePlan = () => plan([
   ...Array.from({ length: 4 }, (_, index) =>
     movement(index ? `warm-${index}` : "warm", "Standing", "Warm-up")),
@@ -1191,7 +1225,9 @@ test("Reformer plans use 50 one-minute cards and distinct beginner rounds", () =
 
 test("building a second Reformer round keeps the chosen first round and uses different exercises", () => {
   const library = [...reformerMovements, ...reformerReferenceMovements];
-  const generated = createCataloguePlan({ ...plan().brief, equipment: ["Reformer"], level: "Beginner" }, library, "rounds");
+  const generated = createCataloguePlan({
+    ...plan().brief, equipment: ["Reformer"], level: "Beginner", energy: "Calm", week: "Week 3", day: "Day 2",
+  }, library, "rounds");
   const first = generated.movements.filter(move => move.round === 1);
   const draft = {
     ...generated,
@@ -1202,6 +1238,8 @@ test("building a second Reformer round keeps the chosen first round and uses dif
   const movements = buildSecondReformerRound(draft, library, "round-two");
   assert.deepEqual(movements.filter(move => move.round === 1), first);
   assert.equal(movements.filter(move => move.round === 2).length, 20);
+  assert.deepEqual(movements.filter(move => move.phase !== "Main"), draft.movements.filter(move => move.phase !== "Main"));
+  assert.deepEqual(sequenceWarnings(movements.filter(move => move.round === 2)), []);
   assert(!hasRepeatedReformerRounds({ ...draft, movements }));
   assert(classReadiness({ ...draft, movements }, library).ready);
   const alreadyUsed = library.find(move => move.id === movementSourceId(first[0]));
@@ -1273,6 +1311,16 @@ test("reviewed Reformer reference cards track distinct pages and optional box eq
   assert.equal(new Set(pages).size, pages.length);
   assert(pages.every((page) => page >= 18 && page <= 163 && ![18, 19, 21, 29, 73, 85, 157, 160].includes(page)));
   assert(reformerReferenceMovements.every((movement) => movement.reviewStatus === "reviewed" && movement.cues[0]?.trim()));
+  assert(reformerReferenceMovements.every((movement) => movement.reference.springCodes?.Beginner));
+
+  const footwork = reformerReferenceMovements.find((movement) => movement.reference.page === 20);
+  const footworkPlan = { ...plan(), movements: [], brief: { ...plan().brief, equipment: ["Reformer"] } };
+  for (const [level, springs] of [["Beginner", "Manual GRB"], ["Intermediate", "Manual GRR"]]) {
+    const lesson = { ...footworkPlan, brief: { ...footworkPlan.brief, level } };
+    assert.equal(insertMovement(lesson, footwork, footwork.phases[0], "footwork")[0].reformerSetup.springs, springs);
+    const customised = { ...footwork, reformerSetup: { ...footwork.reformerSetup, springs: "Studio setting" } };
+    assert.equal(insertMovement(lesson, customised, footwork.phases[0], "footwork")[0].reformerSetup.springs, "Studio setting");
+  }
 
   const shortBox = reformerReferenceMovements.find((movement) => movement.reference.page === 133);
   const reformer = plan();

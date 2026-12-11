@@ -66,6 +66,7 @@ export type LibraryMovement = {
     document: string;
     page: number;
     reviewNote?: string;
+    springCodes?: Partial<Record<ClassLevel, string>>;
   };
   manual?: {
     document: string;
@@ -364,7 +365,7 @@ const movementAdditionInRound = (plan: ClassPlan, movement: LibraryMovement, pha
   const card = matching[0];
   const side = card && workingSide(card);
   if (movement.sideMode === "paired" && matching.length === 1 && (side === "left" || side === "right"))
-    return { side: side === "left" ? "right" as const : "left" as const, seconds: card.duration, pairId: card.pairId, round };
+    return { side: side === "left" ? "right" as const : "left" as const, seconds: card.duration, partner: card, round };
   return null;
 };
 
@@ -396,6 +397,10 @@ export const insertMovement = (
   const sides: (WorkingSide | undefined)[] = movement.sideMode === "paired"
     ? selection === "both" ? ["right", "left"] : [selection]
     : [movement.sideMode === "alternating" ? "alternating" : "both"];
+  const referenceSpring = movement.reference?.springCodes?.[planLevel(plan)];
+  const setup = movement.reformerSetup;
+  const reformerSetup = addition.partner?.reformerSetup ?? (setup && setup.springs === "Instructor sets" && referenceSpring
+    ? { ...setup, springs: `Manual ${referenceSpring}` } : setup);
   const added = sides.map((side): PlanMovement => ({
     id: sides.length > 1 ? `${id}-${side}` : id,
     sourceMovementId: movement.id,
@@ -404,12 +409,13 @@ export const insertMovement = (
     position: movement.sideMode === "paired" && positionGroup(movement.position) === "Side-lying"
       ? side === "left" ? "Right side-lying" : "Left side-lying" : movement.position,
     duration: addition.seconds, phase, cue: movement.cues[0] ?? "", side,
-    ...(movement.reformerSetup ? { reformerSetup: movement.reformerSetup } : {}),
+    ...(reformerSetup ? { reformerSetup } : {}),
     ...(addition.round ? { round: addition.round } : {}),
     requiresPair: movement.sideMode === "paired",
-    pairId: movement.sideMode === "paired" ? addition.pairId ?? id : undefined,
+    pairId: movement.sideMode === "paired" ? addition.partner?.pairId ?? id : undefined,
   }));
-  const next = [...plan.movements];
+  const next = plan.movements.map((card) => card === addition.partner && !card.pairId
+    ? { ...card, pairId: id } : card);
   const lastInPhase = next.findLastIndex((move) => move.phase === phase && move.round === addition.round);
   const nextPhase = next.findIndex((move) => PHASES.indexOf(move.phase) > PHASES.indexOf(phase) ||
     (move.phase === phase && (move.round ?? 0) > (addition.round ?? 0)));

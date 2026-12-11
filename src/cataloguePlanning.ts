@@ -195,9 +195,17 @@ export const buildSecondReformerRound = (plan: ClassPlan, library: LibraryMoveme
   if (!canBuildSecondReformerRound(plan)) return plan.movements;
   const firstRound = plan.movements.map((move) => move.phase === "Main" ? { ...move, round: 1 } : move);
   let count = 0;
-  return fillCataloguePhase({ ...plan, movements: firstRound }, reviewedMovements(library),
+  const { movements } = fillCataloguePhase({ ...plan, movements: firstRound }, reviewedMovements(library),
     { phase: "Main", round: 2, seconds: reformerRoundSeconds },
-    (choices) => ({ movement: choices[0], id: `${id}-${++count}` })).movements;
+    (choices) => ({ movement: choices[0], id: `${id}-${++count}` }));
+  const start = movements.findIndex((move) => move.round === 2);
+  if (start < 0) return movements;
+  const end = movements.findLastIndex((move) => move.round === 2) + 1;
+  return [
+    ...movements.slice(0, start),
+    ...orderMovementsByPosition(movements.slice(start, end)),
+    ...movements.slice(end),
+  ];
 };
 
 export const hasRepeatedReformerRounds = (plan: ClassPlan) => repeatedReformerRoundMovements(plan).length > 0;

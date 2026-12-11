@@ -54,10 +54,13 @@ const isTime = (value: unknown) => isString(value) && /^(?:[01]\d|2[0-3]):[0-5]\
 const isStatus = (value: unknown) => isString(value) &&
   ["READY", "NEEDS PLAN", "DRAFT", "IN PROGRESS", "COMPLETED", "ENDED EARLY", "CANCELLED"].includes(value);
 const isPhase = (value: unknown) => PHASES.some((phase) => phase === value);
+const isReformerSetup = (value: unknown) =>
+  isRecord(value) && isFiniteNumber(value.group) && isString(value.springs) && isStringList(value.equipment);
 
 const isPlanMovement = (value: unknown) =>
   isRecord(value) && isString(value.id) && isString(value.title) && isString(value.position) &&
   isPhase(value.phase) && isFiniteNumber(value.duration) && value.duration > 0 &&
+  (value.reformerSetup === undefined || isReformerSetup(value.reformerSetup)) &&
   optionalStrings(value, ["cue", "sourceMovementId", "imageUri", "pairId", "side"]);
 
 const isPlan = (value: unknown) =>
@@ -111,7 +114,9 @@ const isBackupImage = (value: unknown) =>
   isBase64(value.base64);
 
 const isReference = (value: unknown) => isRecord(value) &&
-  isString(value.document) && isFiniteNumber(value.page) && optionalStrings(value, ["reviewNote"]);
+  isString(value.document) && isFiniteNumber(value.page) && optionalStrings(value, ["reviewNote"]) &&
+  (value.springCodes === undefined ||
+    (isRecord(value.springCodes) && Object.values(value.springCodes).every(isString)));
 const isManual = (value: unknown) => isRecord(value) &&
   isString(value.document) && isStringList(value.units) && isStringList(value.notes) &&
   Array.isArray(value.pages) && value.pages.every(isFiniteNumber) &&
@@ -126,6 +131,7 @@ const isLibraryMovement = (value: unknown) =>
   isString(value.equipment) && isString(value.level) &&
   isFiniteNumber(value.duration) && value.duration > 0 &&
   isStringList(value.cues) &&
+  (value.reformerSetup === undefined || isReformerSetup(value.reformerSetup)) &&
   (value.phases === undefined || (Array.isArray(value.phases) && value.phases.every(isPhase))) &&
   optionalStrings(value, ["imageUri", "formCheck", "mainLevel", "reviewedBy"]) &&
   (value.reference === undefined || isReference(value.reference)) &&

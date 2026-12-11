@@ -3556,7 +3556,6 @@ function Classes({
   filter: EditorFilter;
   setFilter: (filter: EditorFilter) => void;
 }) {
-  const [editingIndex, setEditingIndex] = useState<number | null>(null);
   const [draftMovement, setDraftMovement] = useState<PlanMovement | null>(null);
   const [editorError, setEditorError] = useState("");
   const [showChecks, setShowChecks] = useState(false);
@@ -3600,6 +3599,7 @@ function Classes({
     ? library.find((item) => item.id === movementSourceId(draftMovement))
     : undefined;
   const editingSide = draftMovement && workingSide(draftMovement);
+  const editingSetup = draftMovement?.reformerSetup;
   const allowedPhases = draftMovement?.round ? [draftMovement.phase] : editingSource?.phases?.length
     ? [...new Set<Phase>([draftMovement!.phase, ...editingSource.phases])]
     : PHASES;
@@ -3652,17 +3652,20 @@ function Classes({
   };
   const beginEdit = (index: number) => {
     const movement = plan.movements[index];
-    setEditingIndex(index);
     setDraftMovement({ ...movement });
     setEditorError("");
   };
   const closeEditor = () => {
-    setEditingIndex(null);
     setDraftMovement(null);
     setEditorError("");
   };
   const saveMovement = () => {
-    if (editingIndex === null || !draftMovement) return;
+    if (!draftMovement) return;
+    const original = plan.movements.find((movement) => movement.id === draftMovement.id);
+    if (!original) {
+      setEditorError("This movement changed while you were editing. Close the editor and reopen it.");
+      return;
+    }
     const title = draftMovement.title.trim();
     const position = draftMovement.position.trim();
     const cue = draftMovement.cue.trim();
@@ -3670,13 +3673,22 @@ function Classes({
       setEditorError("Complete the movement name, position and coaching cue.");
       return;
     }
-    applyChange(
-      plan.movements.map((movement, index) =>
-        index === editingIndex
-          ? { ...draftMovement, title, position, cue }
-          : movement,
-      ),
-    );
+    const reformerSetup = editingSetup && {
+      ...editingSetup,
+      springs: editingSetup.springs.trim() || "Instructor sets",
+    };
+    const springsChanged = reformerSetup && reformerSetup.springs !== original.reformerSetup?.springs;
+    const side = workingSide(original);
+    const partnerSide = side === "right" ? "left" : side === "left" ? "right" : undefined;
+    applyChange(plan.movements.map((movement) => {
+      if (movement.id === original.id) return { ...draftMovement, title, position, cue, reformerSetup };
+      if (springsChanged && movement.reformerSetup && partnerSide && workingSide(movement) === partnerSide &&
+          sameSequenceSection(original, movement) && movementSourceId(movement) === movementSourceId(original) &&
+          (!original.pairId || !movement.pairId || original.pairId === movement.pairId)) {
+        return { ...movement, reformerSetup: { ...movement.reformerSetup, springs: reformerSetup.springs } };
+      }
+      return movement;
+    }));
     closeEditor();
   };
   const phaseStatus = (difference: number) => {
@@ -4019,6 +4031,20 @@ function Classes({
                     </View>
                   </View>
                 </View>
+                {editingSetup ? <>
+                  <Text style={s.label}>SPRING SETTING</Text>
+                  <TextInput
+                    value={editingSetup.springs === "Instructor sets" ? "" : editingSetup.springs}
+                    accessibilityLabel="Spring setting for this class"
+                    placeholder="Setting for your machine"
+                    placeholderTextColor={C.muted}
+                    onChangeText={(springs) => setDraftMovement({
+                      ...draftMovement, reformerSetup: { ...editingSetup, springs },
+                    })}
+                    style={s.formInput}
+                  />
+                  <Text style={s.sub}>Use the setting for your machine. This applies to both sides of a paired exercise.</Text>
+                </> : null}
                 <Text style={s.label}>COACHING CUE</Text>
                 <TextInput
                   value={draftMovement.cue}
@@ -4425,6 +4451,11 @@ function MovementReference({ reference }: { reference: NonNullable<LibraryMoveme
     <View>
       <Text style={s.group}>REFERENCE</Text>
       <Text style={s.sub}>{reference.document} · Page {reference.page}</Text>
+      {reference.springCodes ? <>
+        <Text style={s.sub}>Manual spring settings: {Object.entries(reference.springCodes)
+          .filter(([, code]) => code).map(([level, code]) => `${level} ${code}`).join(" · ")}</Text>
+        <Text style={s.sub}>Confirm the equivalent setting on your machine.</Text>
+      </> : null}
       {reference.reviewNote ? <Text style={s.planningWarning}>{reference.reviewNote}</Text> : null}
     </View>
   );
