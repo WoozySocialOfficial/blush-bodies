@@ -156,6 +156,10 @@ const isPreferences = (value: unknown) =>
   typeof value.countdownSound === "boolean" &&
   typeof value.completionSound === "boolean";
 
+const isDraftPlanList = (value: unknown) => Array.isArray(value) &&
+  value.every((item) => isPlan(item) && item.status === "draft") &&
+  new Set(value.map((item) => item.id)).size === value.length;
+
 const isWorkspace = (value: unknown): value is Record<string, unknown> =>
   isRecord(value) &&
   isRecord(value.account) &&
@@ -164,6 +168,7 @@ const isWorkspace = (value: unknown): value is Record<string, unknown> =>
   optionalStrings(value.account, ["name", "phone", "authUserId"]) &&
   isPlan(value.plan) &&
   typeof value.hasActiveDraft === "boolean" &&
+  (value.draftPlans === undefined || isDraftPlanList(value.draftPlans)) &&
   Array.isArray(value.savedPlans) &&
   value.savedPlans.every(isPlan) &&
   Array.isArray(value.sessionHistory) &&
@@ -197,6 +202,7 @@ export const isSharedWorkspaceSnapshot = (value: unknown): value is Record<strin
   // A workspace provisioned by Auth starts with an empty snapshot.
   if (Object.keys(value).length === 0) return true;
   if (!isPlan(value.plan)) return false;
+  if (value.draftPlans !== undefined && !isDraftPlanList(value.draftPlans)) return false;
   if (value.account !== undefined && (!isRecord(value.account) ||
       !optionalStrings(value.account, ["email", "name", "role", "phone", "authUserId"]))) return false;
   return workspaceCollections.every(([key, isItem]) => {

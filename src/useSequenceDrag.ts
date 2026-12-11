@@ -92,6 +92,8 @@ export function useSequenceDrag(
     });
 
     let previousTime: number | undefined;
+    let edgeDirection = 0;
+    let edgeEnteredAt = 0;
     const animate = (now: number) => {
       if (drag.current !== active) return;
       const elapsed = previousTime === undefined ? 0 : Math.min(0.04, (now - previousTime) / 1000);
@@ -102,7 +104,13 @@ export function useSequenceDrag(
         const y = active.pointerY - top;
         const pressure = y < edge ? -(edge - y) / edge :
           y > height - edge ? (y - height + edge) / edge : 0;
-        const speed = Math.max(-1, Math.min(1, pressure)) * 760;
+        const direction = Math.sign(pressure);
+        if (direction !== edgeDirection) {
+          edgeDirection = direction;
+          edgeEnteredAt = now;
+        }
+        // Let instructors drop on a visible edge row before scrolling it away.
+        const speed = now - edgeEnteredAt >= 250 ? Math.max(-1, Math.min(1, pressure)) * 760 : 0;
         const lastRow = rows[rows.length - 1];
         const upper = Math.max(0, rows[0].y - edge);
         const lower = Math.min(Math.max(0, contentHeight.current - height),

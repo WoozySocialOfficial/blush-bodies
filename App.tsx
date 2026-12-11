@@ -11,6 +11,7 @@ import {
 } from "./src/cataloguePlanning";
 import {
   advanceTeachingClock,
+  checkpointActiveMilliseconds,
   countdownCueSecond,
   isRecoverableTeachingSession,
   recoverTeachingPosition,
@@ -18,7 +19,7 @@ import {
 import {
   enqueueWorkspaceSave, readPendingBrowserWorkspace, readWorkspaceSync, savePendingBrowserWorkspace, workspaceErrorMessage,
 } from "./src/workspacePersistence";
-import { mergeWorkspace, sameWorkspaceValue, type WorkspaceChoices, type WorkspaceConflict } from "./src/workspaceMerge";
+import { mergeWorkspace, sameWorkspaceValue, workspaceDrafts, type WorkspaceChoices, type WorkspaceConflict } from "./src/workspaceMerge";
 import {
   listRemoteWorkspaces,
   loadRemoteWorkspaceState,
@@ -86,7 +87,7 @@ import {
 import {
   PHASES, bookingMatchesPlan, classDurationMinutes, classTypeForEquipment, fillMissingPlanCues, fitPhaseTiming, insertMovement, mergeLibraryCatalog, movementAddition, movementCompatibility, movementDurationSeconds, movementEquipment, movementSourceId, nextPlanningPhase,
   movementPositions, orderMovementsByPosition, phaseRemaining, phaseTarget, phaseTotal, transitionCue,
-  planLevel, positionGroup, sameSequenceSection, sequenceForTeaching,
+  planLevel, positionGroup, reformerSetupChanges, sameSequenceSection, sequenceForTeaching,
   suggestMovements, syncMovementImage, updatePlanSequence, classReadiness, inspectClassReadiness, selectionDuration, sideLabel, workingSide,
   hasReformerRounds, reformerRounds, reformerRoundRemaining, reformerRoundSeconds,
   type ClassPlan, type ClassType, type LibraryMovement, type Phase, type PlanBrief,
@@ -346,6 +347,7 @@ type StoredAppData = {
   account: Account;
   plan: ClassPlan;
   hasActiveDraft: boolean;
+  draftPlans?: ClassPlan[];
   savedPlans: ClassPlan[];
   sessionHistory: SessionResult[];
   schedule: ScheduledClass[];
@@ -4070,7 +4072,7 @@ function Classes({
 function Plans({
   plan,
   library,
-  hasActiveDraft,
+  draftPlans,
   savedPlans,
   schedule,
   lastSession,
@@ -4084,28 +4086,28 @@ function Plans({
 }: {
   plan: ClassPlan;
   library: LibraryMovement[];
-  hasActiveDraft: boolean;
+  draftPlans: ClassPlan[];
   savedPlans: ClassPlan[];
   schedule: ScheduledClass[];
   lastSession: SessionResult | null;
   create: () => void;
-  open: () => void;
-  duplicate: () => void;
-  removeDraft: () => void;
+  open: (draft: ClassPlan) => void;
+  duplicate: (draft: ClassPlan) => void;
+  removeDraft: (draft: ClassPlan) => void;
   select: (plan: ClassPlan) => void;
   deletedCount: number;
   openDeleted: () => void;
 }) {
   const { confirmAction } = useAppDialog();
   const now = useLiveNow();
-  const confirmDeleteDraft = () =>
+  const confirmDeleteDraft = (draft: ClassPlan) =>
     confirmAction({
       title: "Delete draft?",
-      message: `${plan.brief.program} will move to Recently Deleted for 30 days. Saved plans will stay unchanged.`,
+      message: `${draft.brief.program} will move to Recently Deleted for 30 days.`,
       confirmText: "Delete Draft",
       cancelText: "Keep Draft",
       destructive: true,
-      onConfirm: removeDraft,
+      onConfirm: () => removeDraft(draft),
     });
   const reusablePlans =
     plan.status === "saved"
@@ -4162,11 +4164,11 @@ function Plans({
           </Pressable>
         </View>
       </View>
-      {hasActiveDraft && plan.status === "draft" ? (
-        <>
-          <Text style={s.group}>DRAFT IN PROGRESS</Text>
+      {draftPlans.length ? <Text style={s.group}>DRAFTS</Text> : null}
+      {draftPlans.map((plan) => (
+        <Fragment key={plan.id}>
           <Pressable
-            onPress={open}
+            onPress={() => open(plan)}
             style={s.currentPlan}
             accessibilityRole="button"
             accessibilityLabel={`Continue draft ${plan.brief.program}`}
@@ -4196,10 +4198,10 @@ function Plans({
           </Pressable>
           <View style={s.planActions}>
             <View style={s.flex}>
-              <Outline label="Continue Plan" onPress={open} />
+              <Outline label="Continue Plan" onPress={() => open(plan)} />
             </View>
             <Pressable
-              onPress={duplicate}
+              onPress={() => duplicate(plan)}
               style={s.iconAction}
               accessibilityRole="button"
               accessibilityLabel="Duplicate draft"
@@ -4207,7 +4209,7 @@ function Plans({
               <RefreshCw size={18} color={C.rose} />
             </Pressable>
             <Pressable
-              onPress={confirmDeleteDraft}
+              onPress={() => confirmDeleteDraft(plan)}
               style={[s.iconAction, s.deleteDraftAction]}
               accessibilityRole="button"
               accessibilityLabel="Delete draft"
@@ -4215,8 +4217,8 @@ function Plans({
               <Trash2 size={18} color="#A34848" />
             </Pressable>
           </View>
-        </>
-      ) : null}
+        </Fragment>
+      ))}
       <Text style={s.group}>SAVED PLANS</Text>
       {reusablePlans.length ? (
         reusablePlans.map((saved) => (
@@ -4281,14 +4283,14 @@ function Plans({
           <Plus size={19} color={C.rose} />
           <Text style={s.quickText}>New plan</Text>
         </Pressable>
-        <Pressable onPress={duplicate} style={s.quickAction}>
+        <Pressable onPress={() => duplicate(draftPlans[0] ?? plan)} style={s.quickAction}>
           <RefreshCw size={19} color={C.rose} />
           <Text style={s.quickText}>Duplicate</Text>
         </Pressable>
-        <Pressable onPress={open} style={s.quickAction}>
+        {draftPlans[0] ? <Pressable onPress={() => open(draftPlans[0])} style={s.quickAction}>
           <List size={19} color={C.rose} />
           <Text style={s.quickText}>Edit sequence</Text>
-        </Pressable>
+        </Pressable> : null}
       </View>
     </ScrollView>
   );
@@ -4741,9 +4743,11 @@ function Summary({
             })}
           </Text>
           <Text style={s.whyCopy}>
-            {complete
+            {result.completed === result.total
               ? "The full reviewed sequence was delivered."
-              : "The original plan remains unchanged and this early finish is recorded separately."}
+              : result.timeLimitReached
+                ? `Class time ended with ${result.completed} of ${result.total} movements completed.`
+                : `Class ended early with ${result.completed} of ${result.total} movements completed.`}
           </Text>
         </View> : null}
         {!result.practice ? <View style={s.selectGroup}>
@@ -4803,7 +4807,8 @@ function SessionDetails({
             {scheduledClass ? ` at ${scheduledClass.time}` : ""}
           </Text>
         </View>
-        <Pill label={complete ? "COMPLETE" : "ENDED EARLY"} active green={complete} />
+        <Pill label={result.timeLimitReached ? "TIME LIMIT REACHED" : complete ? "COMPLETE" : "ENDED EARLY"}
+          active green={complete && result.completed === result.total} />
       </View>
       <View style={s.sessionCompletion}>
         <View style={s.row}>
@@ -6457,11 +6462,11 @@ function TeachingSession({
   const plan = session.plan;
   const classType = classTypeForEquipment(plan.brief.equipment);
   const limitMs = classDurationMinutes(classType) * 60_000;
-  const savedActiveMs = session.activeMilliseconds ?? Math.max(0, session.savedAt - session.startedAt);
   const movements = useMemo(
     () => sequenceForTeaching(plan),
     [plan.movements, plan.sequenceMode],
   );
+  const savedActiveMs = checkpointActiveMilliseconds(session, movements);
   const [restored] = useState(() => {
     const sinceCheckpoint = session.held ? 0 : Math.max(0, Date.now() - session.savedAt);
     const activeMilliseconds = Math.min(limitMs, savedActiveMs + sinceCheckpoint);
@@ -6718,13 +6723,18 @@ function TeachingSession({
   const upcomingUsesManualArtwork = upcoming
     ? !upcoming.imageUri && movementSourceId(upcoming).startsWith("manual-")
     : false;
+  const setupNeeded = reformerSetupChanges(movements[index - 1], current);
+  const movementTransition = transitionCue(movements[index - 1], current);
   const movementInstructions = (
     <>
       {current.reformerSetup ? <Text style={s.sub}>
         {[...current.reformerSetup.equipment, `Springs: ${current.reformerSetup.springs}`].join(" · ")}
       </Text> : null}
-      {transitionCue(movements[index - 1], current) ? (
-        <Text style={s.sequenceNotice}>{transitionCue(movements[index - 1], current)}</Text>
+      {movementTransition ? <Text style={s.sequenceNotice}>{movementTransition}</Text> : null}
+      {setupNeeded && !held ? (
+        <Pressable onPress={toggleHold} accessibilityRole="button" style={s.setupPauseButton}>
+          <Text style={s.addMovementText}>Pause for setup</Text>
+        </Pressable>
       ) : null}
       {current.kind || preferences.teachingMode === "Guided" ? (
         <View style={[s.movementCue, veryCompactTeachingView && s.movementCueVeryCompact]}>
@@ -6986,7 +6996,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     }),
   );
   const [savedPlans, setSavedPlans] = useState<ClassPlan[]>([]);
-  const [draftPlan, setDraftPlan] = useState<ClassPlan>();
+  const [draftPlans, setDraftPlans] = useState<ClassPlan[]>([]);
   const [sequenceHistory, setSequenceHistory] = useState<ClassPlan[]>([]);
   const [sequenceNotice, setSequenceNotice] = useState("");
   const [libraryPlanPhase, setLibraryPlanPhase] = useState<Phase | undefined>();
@@ -7019,12 +7029,12 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
   const [schedule, setSchedule] = useState<ScheduledClass[]>(initialSchedule);
   const [calendarOfferId, setCalendarOfferId] = useState<string>();
   const displaySchedule = useMemo(() => schedule.map((slot) => {
-    if (bookingHasDraft(slot, draftPlan)) return { ...slot, status: "DRAFT" as const };
+    if (draftPlans.some((draft) => bookingHasDraft(slot, draft))) return { ...slot, status: "DRAFT" as const };
     if (slot.status === "DRAFT") return { ...slot, status: "NEEDS PLAN" as const };
     if (slot.status !== "COMPLETED") return slot;
     const result = sessionHistory.find((session) => session.scheduledClassId === slot.id);
     return result && !sessionCompleted(result) ? { ...slot, status: "ENDED EARLY" as const } : slot;
-  }), [schedule, sessionHistory, draftPlan]);
+  }), [schedule, sessionHistory, draftPlans]);
   const [homeDate, setHomeDate] = useState(localDateKey());
   const [scheduleEditId, setScheduleEditId] = useState<string | undefined>();
   const [scheduleReturnScreen, setScheduleReturnScreen] = useState<
@@ -7136,8 +7146,9 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
   };
   const storedData = (owner: Account = account): StoredAppData => ({
       account: owner,
-      plan: draftPlan ?? plan,
-      hasActiveDraft: Boolean(draftPlan),
+       plan: draftPlans[0] ?? plan,
+       hasActiveDraft: draftPlans.length > 0,
+       draftPlans,
       savedPlans,
       sessionHistory,
       schedule,
@@ -7453,7 +7464,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     signedIn,
     account,
     plan,
-    draftPlan,
+    draftPlans,
     savedPlans,
     sessionHistory,
     schedule,
@@ -7510,32 +7521,17 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
   };
   const showDraft = (draft: ClassPlan) => {
     setPlan(draft);
-    setDraftPlan(draft);
+    setDraftPlans((current) => current.some(({ id }) => id === draft.id)
+      ? current.map((item) => item.id === draft.id ? draft : item) : [draft, ...current]);
   };
-  const withDraftSlot = (id: string, proceed: () => void) => {
-    if (draftPlan && draftPlan.id !== id) {
-      confirmAction({
-        title: "Start a new draft?",
-        message: `Your ${draftPlan.brief.program} draft will move to Recently Deleted, where you can restore it.`,
-        confirmText: "Start New Draft",
-        cancelText: "Keep Current Draft",
-        onConfirm: () => {
-          archiveDraft(draftPlan);
-          proceed();
-        },
-      });
-      return;
-    }
-    proceed();
-  };
-  const openNewDraft = (draft: ClassPlan, destination: "editor" | "generated" = "editor") => withDraftSlot(draft.id, () => {
+  const openNewDraft = (draft: ClassPlan, destination: "editor" | "generated" = "editor") => {
     setEditorPhase("Warm-up");
     setSequenceHistory([]);
     setSequenceNotice("");
     setLibraryPlanPhase(undefined);
     showDraft(draft);
     setScreen(destination);
-  });
+  };
   const duplicatePlan = (source: ClassPlan) => {
     const draft: ClassPlan = {
       ...source,
@@ -7603,14 +7599,17 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
   const persistPlan = (saved: ClassPlan) => {
     let booking: ScheduledClass | undefined;
     void persistWorkspaceChange("Saving your plan…", (current) => {
-      if (current.hasActiveDraft && current.plan.id === plan.id && !sameWorkspaceValue(current.plan, plan))
+      const drafts = workspaceDrafts(current);
+      const currentDraft = drafts.find((draft) => draft.id === plan.id);
+      if (plan.status === "draft" && !sameWorkspaceValue(currentDraft, plan))
         throw new Error("This draft changed while syncing. Review it and try saving again.");
       booking = getPlanBooking(current.schedule, saved);
-      const keepDraft = current.hasActiveDraft && current.plan.id !== saved.id;
+      const remainingDrafts = drafts.filter((draft) => draft.id !== saved.id);
       return {
         ...current,
-        hasActiveDraft: keepDraft,
-        plan: keepDraft ? current.plan : saved,
+        hasActiveDraft: remainingDrafts.length > 0,
+        draftPlans: remainingDrafts,
+        plan: remainingDrafts[0] ?? saved,
         savedPlans: [saved, ...current.savedPlans.filter((item) => item.id !== saved.id)],
         schedule: booking ? upsertScheduleSlot(current.schedule, booking) : current.schedule,
       };
@@ -7618,7 +7617,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
       setSequenceHistory([]);
       setSequenceNotice("");
       setPlan(saved);
-      setDraftPlan(next.hasActiveDraft ? next.plan : undefined);
+      setDraftPlans(workspaceDrafts(next));
       setSavedPlans(next.savedPlans);
       setSchedule(next.schedule);
       setCalendarOfferId(booking?.id);
@@ -7731,29 +7730,23 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     setScreen("classes");
   };
   const archiveDraft = (draft: ClassPlan) => {
-    const draftDate = draft.brief.scheduledDate;
-    const draftTime = draft.brief.scheduledTime;
+    const removesBookingDraft = (slot: ScheduledClass) =>
+      slot.status === "DRAFT" && bookingHasDraft(slot, draft) &&
+      !draftPlans.some((other) => other.id !== draft.id && bookingHasDraft(slot, other));
     const deletedItem: RecentlyDeletedItem = {
       id: `deleted-draft-${draft.id}-${Date.now()}`,
       kind: "draft",
       deletedAt: Date.now(),
       plan: draft,
       assignments: schedule
-        .filter(
-          (slot) =>
-            slot.status === "DRAFT" &&
-            slot.date === draftDate &&
-            slot.time === draftTime,
-        )
+        .filter(removesBookingDraft)
         .map((slot) => ({ id: slot.id, status: slot.status })),
     };
     keepRecentlyDeleted(deletedItem);
-    if (draftDate && draftTime) {
+    if (deletedItem.assignments.length) {
       setSchedule((current) =>
         current.map((slot) =>
-          slot.status === "DRAFT" &&
-          slot.date === draftDate &&
-          slot.time === draftTime
+          removesBookingDraft(slot)
             ? { ...slot, status: "NEEDS PLAN" }
             : slot,
         ),
@@ -7761,19 +7754,18 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     }
     return deletedItem;
   };
-  const deleteDraft = () => {
-    if (!draftPlan) return;
+  const deleteDraft = (draft: ClassPlan) => {
     setSequenceHistory([]);
     setSequenceNotice("");
     setLibraryPlanPhase(undefined);
-    const deletedItem = archiveDraft(draftPlan);
+    const deletedItem = archiveDraft(draft);
     showUndo({
       kind: "deleted",
-      message: `${draftPlan.brief.program} draft deleted.`,
+      message: `${draft.brief.program} draft deleted.`,
       item: deletedItem,
     });
-    setDraftPlan(undefined);
-    if (plan.id === draftPlan.id) setPlan(savedPlans[0] ?? createDefaultPlan());
+    setDraftPlans((current) => current.filter((item) => item.id !== draft.id));
+    if (plan.id === draft.id) setPlan(draftPlans.find((item) => item.id !== draft.id) ?? savedPlans[0] ?? createDefaultPlan());
     setScreen("classes");
   };
   const assignPlan = (slotId: string, planId: string) => {
@@ -7822,7 +7814,8 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
   const openBookingPlan = (slot: ScheduledClass, from: "home" | "schedule") => {
     setAssignmentSlotId(slot.id);
     setSchedulePlanReturn(from);
-    if (draftPlan && bookingHasDraft(slot, draftPlan)) {
+    const draftPlan = draftPlans.find((draft) => bookingHasDraft(slot, draft));
+    if (draftPlan) {
       setSequenceHistory([]);
       setSequenceNotice("");
       showDraft(draftPlan);
@@ -7968,18 +7961,19 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     movements: PlanMovement[], mode?: SequenceMode, onChange?: () => void,
   ) => {
     const draft = updatePlanSequence(plan, movements, mode);
-    withDraftSlot(draft.id, () => {
-      setSequenceHistory((history) => [...history.slice(-19), plan]);
-      showDraft(draft);
-      setSequenceNotice("");
-      onChange?.();
-    });
+    setSequenceHistory((history) => [...history.slice(-19), plan]);
+    showDraft(draft);
+    setSequenceNotice("");
+    onChange?.();
   };
   const undoSequence = () => {
     const previous = sequenceHistory[sequenceHistory.length - 1];
     if (!previous) return;
-    setPlan(previous);
-    setDraftPlan(previous.status === "draft" ? previous : undefined);
+    if (previous.status === "draft") showDraft(previous);
+    else {
+      setPlan(previous);
+      setDraftPlans((current) => current.filter((item) => item.id !== plan.id));
+    }
     setSequenceHistory((history) => history.slice(0, -1));
     setSequenceNotice("Last sequence change undone.");
   };
@@ -8043,18 +8037,18 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
       };
     };
     const nextPlan = updateMovement(plan);
-    const nextDraft = draftPlan ? updateMovement(draftPlan) : undefined;
+    const nextDrafts = draftPlans.map(updateMovement);
     const nextSavedPlans = savedPlans.map(updateMovement);
     setLibraryMovements(nextLibraryMovements);
     setDeletedMovementIds((current) => current.filter((id) => id !== movement.id));
     setPlan(nextPlan);
-    setDraftPlan(nextDraft);
+    setDraftPlans(nextDrafts);
     setSavedPlans(nextSavedPlans);
     if (previousImageUri && previousImageUri !== movement.imageUri) {
       const references = referencedMovementImageUris({
         libraryMovements: nextLibraryMovements,
         currentPlan: nextPlan,
-        draftPlan: nextDraft,
+        draftPlans: nextDrafts,
         savedPlans: nextSavedPlans,
         activePlan: activeTeachingSession?.plan,
         sequenceHistory,
@@ -8130,7 +8124,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
           restoredPlan,
           ...current.filter((saved) => saved.id !== restoredPlan.id),
         ]);
-        if (!draftPlan) {
+        if (!draftPlans.length) {
           setPlan(restoredPlan);
         }
         setSchedule((current) =>
@@ -8145,23 +8139,6 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
       removeRecentlyDeletedItem(item.id);
     };
 
-    if (
-      item.kind === "draft" &&
-      draftPlan &&
-      draftPlan.id !== item.plan.id
-    ) {
-      confirmAction({
-        title: "Replace current draft?",
-        message: `Restoring ${item.plan.brief.program} will move the current draft to Recently Deleted.`,
-        confirmText: "Restore Draft",
-        cancelText: "Keep Current",
-        onConfirm: () => {
-          archiveDraft(draftPlan);
-          restore();
-        },
-      });
-      return;
-    }
     restore();
   };
   const cancelScheduledClass = (scheduledClass: ScheduledClass) => {
@@ -8197,6 +8174,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     account: owner,
     plan: createDefaultPlan(initialLibrary),
     hasActiveDraft: false,
+    draftPlans: [],
     savedPlans: [],
     sessionHistory: [],
     schedule: initialSchedule,
@@ -8219,7 +8197,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     setLibraryPlanPhase(undefined);
     setAccount(owner);
     setPlan(createDefaultPlan(initialLibrary));
-    setDraftPlan(undefined);
+    setDraftPlans([]);
     setSavedPlans([]);
     setSessionResult(null);
     setSelectedSession(null);
@@ -8247,19 +8225,23 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
       : stored.account.email?.toLowerCase() === owner.email.toLowerCase()) ? stored.account : undefined;
     const removedIds = stored.deletedMovementIds ?? [];
     const library = mergeLibraryCatalog(initialLibrary, stored.libraryMovements ?? [], removedIds, retiredMovementIds);
-    let currentPlan = stored.plan ? fillMissingPlanCues(stored.plan, library) : fallbackPlan ?? createDefaultPlan(library);
-    if (currentPlan.status === "draft" && currentPlan.version === 1 && currentPlan.sequenceMode === "auto" &&
-        (hasRepeatedReformerRounds(currentPlan) || (isLegacyReformerPlan(currentPlan) &&
-          PHASES.every((phase) => phaseTotal(currentPlan, phase) === phaseTarget(phase))))) {
-      const updated = createCataloguePlan(currentPlan.brief, library, currentPlan.id,
-        { splitReformerMain: hasRepeatedReformerRounds(currentPlan) });
-      if (classReadiness(updated, library).ready) currentPlan = { ...currentPlan, movements: updated.movements };
-    }
+    const normalizePlan = (plan: ClassPlan) => {
+      const current = fillMissingPlanCues(plan, library);
+      if (current.status !== "draft" || current.version !== 1 || current.sequenceMode !== "auto" ||
+          (!hasRepeatedReformerRounds(current) && (!isLegacyReformerPlan(current) ||
+            !PHASES.every((phase) => phaseTotal(current, phase) === phaseTarget(phase))))) return current;
+      const updated = createCataloguePlan(current.brief, library, current.id,
+        { splitReformerMain: hasRepeatedReformerRounds(current) });
+      return classReadiness(updated, library).ready ? { ...current, movements: updated.movements } : current;
+    };
+    const drafts = workspaceDrafts(stored).map(normalizePlan);
+    const currentPlan = drafts[0] ?? (stored.plan ? normalizePlan(stored.plan) : fallbackPlan ?? createDefaultPlan(library));
     const active = stored.activeTeachingSession;
     return {
       account: { ...owner, name: ownProfile?.name ?? owner.name, phone: ownProfile?.phone ?? owner.phone },
       plan: currentPlan,
-      hasActiveDraft: stored.plan?.status === "draft" && stored.hasActiveDraft !== false,
+      hasActiveDraft: drafts.length > 0,
+      draftPlans: drafts,
       savedPlans: (stored.savedPlans ?? []).map((saved) => fillMissingPlanCues(saved, library)),
       sessionHistory: stored.sessionHistory ?? [],
       schedule: (stored.schedule ?? initialSchedule).map((slot) => ({ ...slot, date: slot.date ?? localDateKey() })),
@@ -8281,19 +8263,17 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
   const applyWorkspaceData = (next: StoredAppData, previous?: StoredAppData) => {
     const changed = (key: keyof StoredAppData) => !previous || !sameWorkspaceValue(previous[key], next[key]);
     if (!previous) setAccount(next.account);
-    if (!previous || previous.hasActiveDraft !== next.hasActiveDraft || (next.hasActiveDraft && changed("plan")))
-      setDraftPlan(next.hasActiveDraft ? next.plan : undefined);
+    const drafts = workspaceDrafts(next);
+    if (changed("draftPlans")) setDraftPlans(drafts);
     if (!previous) {
       setPlan(next.plan);
-    } else if (changed("savedPlans") || changed("plan") || changed("hasActiveDraft")) {
+    } else if (changed("savedPlans") || changed("draftPlans")) {
       setPlan((current) => {
-        if (previous.hasActiveDraft && current.id === previous.plan.id)
-          return next.hasActiveDraft ? next.plan : next.savedPlans.find((item) => item.id === current.id)
-            ?? next.savedPlans[0] ?? createDefaultPlan(next.libraryMovements);
-        const saved = next.savedPlans.find((item) => item.id === current.id);
-        if (saved) return sameWorkspaceValue(current, saved) ? current : saved;
-        return previous.savedPlans.some((item) => item.id === current.id)
-          ? next.savedPlans[0] ?? createDefaultPlan(next.libraryMovements) : current;
+        const match = drafts.find((item) => item.id === current.id) ?? next.savedPlans.find((item) => item.id === current.id);
+        if (match) return sameWorkspaceValue(current, match) ? current : match;
+        return workspaceDrafts(previous).some((item) => item.id === current.id) ||
+          previous.savedPlans.some((item) => item.id === current.id)
+          ? drafts[0] ?? next.savedPlans[0] ?? createDefaultPlan(next.libraryMovements) : current;
       });
     }
     if (changed("savedPlans")) setSavedPlans(next.savedPlans);
@@ -9778,21 +9758,22 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
         ) : null}
         {screen === "classes" ? (
           <Plans
-            plan={draftPlan ?? plan}
+            plan={plan}
             library={libraryMovements}
-            hasActiveDraft={Boolean(draftPlan)}
+            draftPlans={draftPlans}
             savedPlans={savedPlans}
             schedule={schedule}
             lastSession={sessionResult}
             create={() => openClassCreator("classes")}
-            open={() => {
-              if (!draftPlan) return;
-              setEditorPhase(classReadiness(draftPlan, libraryMovements).ready ? "Warm-up" : nextPlanningPhase(draftPlan));
+            open={(draft) => {
+              setEditorPhase(classReadiness(draft, libraryMovements).ready ? "Warm-up" : nextPlanningPhase(draft));
               setAssignmentSlotId(undefined);
-              showDraft(draftPlan);
+              setSequenceHistory([]);
+              setSequenceNotice("");
+              setPlan(draft);
               setScreen("editor");
             }}
-            duplicate={() => duplicatePlan(draftPlan ?? plan)}
+            duplicate={duplicatePlan}
             removeDraft={deleteDraft}
             deletedCount={recentlyDeletedCount}
             openDeleted={() => {
@@ -9814,7 +9795,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
           {showPlansPane ? (
             <ScrollView style={s.desktopPlanPane} contentContainerStyle={s.desktopPlanList}>
               <Text style={s.headerTitle}>Plans</Text>
-              {[...(draftPlan ? [draftPlan] : []), ...savedPlans].map((candidate) => (
+              {[...draftPlans, ...savedPlans].map((candidate) => (
                 <Pressable key={candidate.id} accessibilityRole="button"
                   accessibilityState={{ selected: plan.id === candidate.id }}
                   onPress={() => {
@@ -9973,6 +9954,7 @@ const s = StyleSheet.create({
   },
   sequenceModeOn: { backgroundColor: C.white },
   sequenceNotice: { color: C.sage, fontSize: 13, lineHeight: 20 },
+  setupPauseButton: { alignSelf: "flex-start", minHeight: 44, justifyContent: "center" },
   planningWarning: { color: C.gold, fontSize: 13, lineHeight: 20 },
   suggestions: { gap: 12 },
   suggestionRow: { flexDirection: "row", alignItems: "center", gap: 12, paddingVertical: 10,

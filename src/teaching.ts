@@ -76,6 +76,19 @@ export const recoverTeachingPosition = (
   return advanceTeachingPosition({ movementIndex, remainingSeconds }, movements, elapsedSeconds);
 };
 
+export const checkpointActiveMilliseconds = (
+  session: TeachingPosition & { startedAt: number; activeMilliseconds?: number },
+  movements: TimedMovement[],
+) => {
+  if (session.activeMilliseconds !== undefined) return session.activeMilliseconds;
+  // Old checkpoints record the card clock but have no pause history.
+  const position = recoverTeachingPosition(session, movements, session.savedAt);
+  const cardProgress = (movements[position.movementIndex]?.duration ?? 0) - position.remainingSeconds;
+  const sequenceProgress = movements.slice(0, position.movementIndex)
+    .reduce((seconds, movement) => seconds + movement.duration, Math.max(0, cardProgress));
+  return Math.min(Math.round(sequenceProgress * 1000), Math.max(0, session.savedAt - session.startedAt));
+};
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 

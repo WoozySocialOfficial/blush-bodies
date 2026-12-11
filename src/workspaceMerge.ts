@@ -10,6 +10,7 @@ type DeletedItem = Identified & { kind: "movement" | "draft" | "plan"; movement?
 type WorkspaceContents = {
   plan: ClassPlan;
   hasActiveDraft: boolean;
+  draftPlans?: ClassPlan[];
   savedPlans: ClassPlan[];
   schedule: Booking[];
   libraryMovements: LibraryMovement[];
@@ -34,6 +35,9 @@ export type WorkspaceChoices = ReadonlyMap<string, {
   side: "device" | "online";
   conflict: WorkspaceConflict;
 }>;
+
+export const workspaceDrafts = (workspace: Partial<Pick<WorkspaceContents, "plan" | "hasActiveDraft" | "draftPlans">>) =>
+  workspace.draftPlans ?? (workspace.plan?.status === "draft" && workspace.hasActiveDraft !== false ? [workspace.plan] : []);
 
 // JSON objects can arrive with different key order from the database.
 export const sameWorkspaceValue = (first: unknown, second: unknown): boolean => {
@@ -90,22 +94,27 @@ export const mergeWorkspace = <T extends WorkspaceContents>(
     ...state.libraryMovements.map((movement) => ({ id: movement.id, movement })),
     ...state.deletedMovementIds.map((id) => ({ id, movement: undefined })),
   ];
-  const draft = choose("draft", "current",
-    base?.hasActiveDraft ? base.plan : undefined,
-    device.hasActiveDraft ? device.plan : undefined,
-    online.hasActiveDraft ? online.plan : undefined);
   const savedPlans = mergeRecords("plan", base?.savedPlans, device.savedPlans, online.savedPlans, id);
+  const planIds = new Set(savedPlans.map(id));
+  const draftPlans = mergeRecords("draft", base && workspaceDrafts(base), workspaceDrafts(device), workspaceDrafts(online), id)
+    .map((draft) => planIds.has(draft.id) ? {
+      ...draft,
+      id: `${draft.id}-draft-${draft.version}`,
+      sourcePlanId: draft.id,
+      brief: { ...draft.brief, scheduledDate: undefined, scheduledTime: undefined },
+    } : draft);
+  const draft = draftPlans[0];
+  const draftIds = new Set(draftPlans.map(id));
   const movements = mergeRecords("movement", base && movementEntries(base),
     movementEntries(device), movementEntries(online), id);
   const libraryMovements = movements.flatMap(({ movement }) => movement ? [movement] : []);
   const movementIds = new Set(libraryMovements.map(id));
-  const planIds = new Set(savedPlans.map(id));
   const favourites = mergeRecords("favourite", base?.favourites, device.favourites, online.favourites, (value) => value);
   const recentlyDeleted = mergeRecords("deleted", base?.recentlyDeleted, device.recentlyDeleted, online.recentlyDeleted, id)
     .filter((item) => item.kind === "movement" ? !movementIds.has(item.movement?.id ?? "")
-      : item.kind === "draft" ? item.plan?.id !== draft?.id : !planIds.has(item.plan?.id ?? ""));
+      : item.kind === "draft" ? !draftIds.has(item.plan?.id ?? "") : !planIds.has(item.plan?.id ?? ""));
   let schedule = mergeRecords("class", base?.schedule, device.schedule, online.schedule, id)
-    .map((slot) => slot.planId && slot.status === "READY" && !planIds.has(slot.planId) && slot.planId !== draft?.id
+    .map((slot) => slot.planId && slot.status === "READY" && !planIds.has(slot.planId) && !draftIds.has(slot.planId)
       ? { ...slot, planId: undefined, status: "NEEDS PLAN" } : slot);
   // A new booking can conflict with a different ID after both devices save independently.
   // Keep the confirmed schedule in place until the proposed change has a usable time.
@@ -138,6 +147,7 @@ export const mergeWorkspace = <T extends WorkspaceContents>(
     data: {
       ...device,
       hasActiveDraft: Boolean(draft),
+      draftPlans,
       plan: draft ?? savedPlans.find((plan) => plan.id === device.plan.id) ?? device.plan,
       savedPlans,
       schedule,

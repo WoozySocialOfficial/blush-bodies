@@ -263,6 +263,8 @@ export const setupKey = (move: Pick<PlanMovement, "reformerSetup">) =>
     ...move.reformerSetup.equipment.map((item) => item.toLowerCase().trim()).sort(),
     move.reformerSetup.springs.toLowerCase().trim(),
   ].join("/") : "";
+export const reformerSetupChanges = (previous: PlanMovement | undefined, next: PlanMovement) =>
+  Boolean(next.reformerSetup && (!previous?.reformerSetup || setupKey(previous) !== setupKey(next)));
 const sideRank = (move: PlanMovement) => workingSide(move) === "right" ? 1 : workingSide(move) === "left" ? 2 : 0;
 const reformerPositions = ["Lying on back", "Side-lying", "Lying on front", "Seated", "4-point kneeling", "Kneeling", "Plank", "Standing"];
 const positionWithinSetup = (move: PlanMovement) => move.reformerSetup
@@ -302,10 +304,10 @@ export const orderMovementsByPosition = (movements: PlanMovement[]) => {
     return [...phaseMoves].sort((a, b) =>
       (a.round ?? 0) - (b.round ?? 0) ||
       flowRank(a) - flowRank(b) ||
-      setupKey(a).localeCompare(setupKey(b)) ||
       positionWithinSetup(a) - positionWithinSetup(b) ||
       groups.get(positionGroup(a.position))! - groups.get(positionGroup(b.position))! ||
       sideRank(a) - sideRank(b) ||
+      setupKey(a).localeCompare(setupKey(b)) ||
       families.get(a.pairId ?? movementSourceId(a))! -
         families.get(b.pairId ?? movementSourceId(b))!,
     );
@@ -480,7 +482,7 @@ export const sequenceWarnings = (movements: PlanMovement[]) => {
   for (const move of exercises) {
     const side = workingSide(move);
     if (side !== "left" && side !== "right") continue;
-    const key = [move.phase, move.round, positionGroup(move.position), setupKey(move)].join("/");
+    const key = [move.phase, move.round, flowRank(move), positionGroup(move.position)].join("/");
     const block = sideBlocks.get(key) ?? { right: [], left: [], movedLeft: false, broken: false };
     if (side === "left") block.movedLeft = true;
     if (side === "right" && block.movedLeft) block.broken = true;
@@ -510,7 +512,7 @@ export const sequenceWarnings = (movements: PlanMovement[]) => {
         round = move.round;
       }
       const position = positionGroup(move.position);
-      const group = move.reformerSetup ? `${flowRank(move)}/${setupKey(move)}/${position}` : position;
+      const group = move.reformerSetup ? `${flowRank(move)}/${position}` : position;
       if (group !== previous && seen.has(group)) {
         const repeatedClassPosition = `The class returns to ${position.toLowerCase()} after leaving that position.`;
         const index = warnings.indexOf(repeatedClassPosition);

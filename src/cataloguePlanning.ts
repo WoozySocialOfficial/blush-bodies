@@ -1,6 +1,6 @@
 import {
   classTypeForEquipment, fitPhaseTiming, flowRank, insertMovement, matPositionRank, movementDurationSeconds, movementSourceId,
-  orderMovementsByPosition, positionGroup, setupKey,
+  orderMovementsByPosition, positionGroup,
   phaseRemaining, phaseTotal, planLevel, reformerRounds, reformerRoundSeconds, repeatedReformerRoundMovements,
   selectionDuration, suggestMovements, workingSide,
   type ClassPlan, type LibraryMovement, type Phase, type PlanBrief, type PlanMovement,
@@ -40,7 +40,7 @@ const alignReformerRounds = (plan: ClassPlan) => {
   const blocks = new Map<string, PlanMovement[]>();
   const sorted = orderMovementsByPosition(main.map((move) => ({ ...move, round: undefined })));
   for (const move of sorted) {
-    const key = [flowRank(move), setupKey(move), positionGroup(move.position)].join("/");
+    const key = [flowRank(move), positionGroup(move.position)].join("/");
     const block = blocks.get(key) ?? [];
     block.push(move);
     blocks.set(key, block);

@@ -90,6 +90,9 @@ try {
   assert.equal(Number(previous.revision), 1);
   const invalidSnapshots = [
     { ...snapshot, savedPlans: [null] },
+    { ...snapshot, draftPlans: [null] },
+    { ...snapshot, draftPlans: [snapshot.plan, snapshot.plan] },
+    { ...snapshot, draftPlans: [{ ...snapshot.plan, status: 'saved' }] },
     { ...snapshot, plan: { ...snapshot.plan, status: 'in progress' } },
     { ...snapshot, schedule: [{ ...snapshot.schedule[0], time: '29:00' }] },
     { ...snapshot, schedule: [{ ...snapshot.schedule[0], date: '2026-02-29' }] },
@@ -119,6 +122,12 @@ try {
   await db.exec('reset role');
   [retained] = (await db.query('select revision from app_private.workspace_previous_state where workspace_id=$1', [workspace])).rows;
   assert.equal(Number(retained.revision), 1);
+
+  await identity(instructor);
+  const twoDrafts = { ...changed, draftPlans: [changed.plan, { ...changed.plan, id: 'other-draft' }] };
+  assert.equal(Number((await save(3, twoDrafts)).rows[0].result), 4);
+  await assert.rejects(save(4, changed), /Update the app to save a workspace with multiple drafts/);
+  assert.deepEqual((await read()).rows[0].data.draftPlans, twoDrafts.draftPlans);
 
   await identity(owner);
   assert.equal((await db.query('update public.profiles set full_name=$1 where id=$2 returning full_name', ['Updated name', owner])).rows[0].full_name, 'Updated name');

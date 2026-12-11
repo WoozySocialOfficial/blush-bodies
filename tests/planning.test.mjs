@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import {
   fillMissingPlanCues, fitPhaseTiming, insertMovement, mergeLibraryCatalog, movementAddition, movementSourceId, nextPlanningPhase,
-  flowRank, orderMovementsByPosition, phaseRemaining, phaseTotal, positionGroup,
+  flowRank, orderMovementsByPosition, phaseRemaining, phaseTotal, positionGroup, reformerSetupChanges,
   sequenceForTeaching, sequenceWarnings, suggestMovements, updatePlanSequence,
   bookingMatchesPlan, classReadiness, inspectClassReadiness, movementCompatibility, planLevel, selectionDuration, sideLabel, syncMovementImage, workingSide, MOVEMENT_DURATION_SECONDS,
 } from "../src/planning.ts";
@@ -28,10 +28,11 @@ import {
   recentlyDeletedDaysRemaining, restoreScheduleAssignments,
 } from "../src/recentlyDeleted.ts";
 import {
-  advanceTeachingClock, advanceTeachingPosition, countdownCueSecond, isRecoverableTeachingSession, recoverTeachingPosition, teachingTimeRemaining,
+  advanceTeachingClock, advanceTeachingPosition, checkpointActiveMilliseconds, countdownCueSecond,
+  isRecoverableTeachingSession, recoverTeachingPosition, teachingTimeRemaining,
 } from "../src/teaching.ts";
 import { enqueueWorkspaceSave, readWorkspaceSync } from "../src/workspacePersistence.ts";
-import { mergeWorkspace, sameWorkspaceValue } from "../src/workspaceMerge.ts";
+import { mergeWorkspace, sameWorkspaceValue, workspaceDrafts } from "../src/workspaceMerge.ts";
 import {
   createWorkspaceBackupEnvelope, parseWorkspaceBackup,
   isSharedWorkspaceSnapshot, safeBackupImageFileName, WorkspaceBackupError,
@@ -167,6 +168,22 @@ test("sync reviews both versions of an overlapping plan edit and detects changes
   assert.deepEqual(mergeWorkspace(base, device, online, choice).data.savedPlans, online.savedPlans);
   const newer = { ...online, savedPlans: [{ ...saved, movements: [movement("changed again")] }] };
   assert.equal(mergeWorkspace(base, device, newer, choice).conflicts.length, 1);
+});
+
+test("workspace sync retains separate drafts created on different devices", () => {
+  const base = backupWorkspace();
+  const legacy = workspaceDrafts(base)[0];
+  const mat = { ...legacy, id: "mat-draft" };
+  const reformer = { ...legacy, id: "reformer-draft" };
+  const local = { ...base, plan: mat, draftPlans: [mat, legacy] };
+  const remote = { ...base, plan: reformer, draftPlans: [reformer, legacy] };
+  const merged = mergeWorkspace(base, local, remote);
+  assert.deepEqual(merged.conflicts, []);
+  assert.deepEqual(new Set(workspaceDrafts(merged.data)), new Set([legacy, mat, reformer]));
+  const afterDelete = { ...merged.data, plan: reformer, draftPlans: [reformer, legacy] };
+  assert.deepEqual(workspaceDrafts(mergeWorkspace(merged.data, afterDelete, merged.data).data), [reformer, legacy]);
+  const serialized = JSON.stringify(createWorkspaceBackupEnvelope(merged.data));
+  assert.deepEqual(workspaceDrafts(parseWorkspaceBackup(serialized, merged.data.account)), workspaceDrafts(merged.data));
 });
 
 test("a legacy cache requires choices for different records when its original revision is unavailable", () => {
@@ -390,7 +407,7 @@ test("movement image cleanup preserves every live and recoverable reference", ()
   const references = referencedMovementImageUris({
     libraryMovements: [{ imageUri: uri("library") }],
     currentPlan: { movements: [{ imageUri: uri("viewed") }] },
-    draftPlan: { movements: [{ imageUri: uri("draft") }] },
+    draftPlans: [{ movements: [{ imageUri: uri("draft") }] }],
     savedPlans: [{ movements: [{ imageUri: uri("saved") }] }],
     activePlan: { movements: [{ imageUri: uri("active") }] },
     sequenceHistory: [{ movements: [{ imageUri: uri("undo") }] }],
@@ -695,6 +712,17 @@ test("interrupted teaching resumes at the elapsed movement position", () => {
     movementIndex: 1,
     remainingSeconds: 42,
   });
+});
+
+test("older paused checkpoints estimate active time from the exercise clock", () => {
+  const movements = [{ duration: 60 }, { duration: 60 }];
+  const checkpoint = {
+    movementIndex: 1, remainingSeconds: 27.5, held: true,
+    startedAt: 1_000, savedAt: 51 * 60_000 + 1_000,
+  };
+  assert.equal(checkpointActiveMilliseconds(checkpoint, movements), 92_500);
+  assert.equal(checkpointActiveMilliseconds({ ...checkpoint, activeMilliseconds: 48_125 }, movements), 48_125);
+  assert.equal(checkpointActiveMilliseconds({ ...checkpoint, savedAt: 80_000 }, movements), 79_000);
 });
 
 test("teaching countdowns use the current movement and all later movements", () => {
@@ -1221,6 +1249,26 @@ test("Reformer plans use 50 one-minute cards and distinct beginner rounds", () =
   assert(!bookingMatchesPlan({ level: "Beginner" }, reformer));
   assert(!bookingMatchesPlan({ level: "Beginner", classType: "Reformer" }, mat));
   assert(bookingMatchesPlan({ level: "Beginner", classType: "Reformer" }, reformer));
+});
+
+test("Reformer spring settings keep positions together and right sides first", () => {
+  const straps = (springs) => ({ group: 1, equipment: ["Straps"], springs });
+  const supine = { ...movement("supine", "Lying on back"), reformerSetup: straps("B") };
+  const otherSupine = { ...movement("supine-other", "Lying on back"), reformerSetup: straps("R") };
+  const seated = { ...movement("seated", "Seated"), reformerSetup: straps("B") };
+  const sideCard = (family, side, springs) => ({
+    ...movement(`${family}-${side}`, "Side-lying"), sourceMovementId: family, side, reformerSetup: straps(springs),
+  });
+  const scattered = [supine, seated, otherSupine, sideCard("clam", "left", "B"), sideCard("clam", "right", "B"),
+    sideCard("sweep", "left", "R"), sideCard("sweep", "right", "R")];
+  assert(sequenceWarnings(scattered).some((warning) => warning.includes("returns to lying on back")));
+  const ordered = orderMovementsByPosition(scattered);
+  assert.deepEqual(ordered.map((card) => card.id),
+    ["supine", "supine-other", "clam-right", "sweep-right", "clam-left", "sweep-left", "seated"]);
+  assert.deepEqual(sequenceWarnings(ordered), []);
+  assert(reformerSetupChanges(undefined, supine));
+  assert(reformerSetupChanges(supine, otherSupine));
+  assert(!reformerSetupChanges(supine, seated));
 });
 
 test("building a second Reformer round keeps the chosen first round and uses different exercises", () => {
