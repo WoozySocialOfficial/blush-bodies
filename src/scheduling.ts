@@ -1,7 +1,23 @@
 import { classDurationMinutes, type ClassType } from "./planning.ts";
 
-const localDateKey = (date: Date) =>
-  `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+// Existing booking dates and times are wall times at the South African studio (SAST, UTC+02:00).
+const studioOffsetMinutes = 120;
+const studioWallClock = (instant: Date) => new Date(instant.getTime() + studioOffsetMinutes * 60_000);
+
+export const studioDateFromKey = (key: string) => new Date(`${key}T12:00:00Z`);
+
+export const studioDateKey = (now = new Date()) => studioWallClock(now).toISOString().slice(0, 10);
+
+export const studioDateKeyFromOffset = (days: number, now = new Date()) => {
+  const date = studioDateFromKey(studioDateKey(now));
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+};
+
+export const studioMinutesOfDay = (now: Date) => {
+  const wallClock = studioWallClock(now);
+  return wallClock.getUTCHours() * 60 + wallClock.getUTCMinutes();
+};
 
 export type SchedulePoint = { date: string; time: string; status?: string; classType?: ClassType };
 export type BookingTime = Pick<SchedulePoint, "date" | "time">;
@@ -17,9 +33,8 @@ export type ScheduleFilter =
   | "Cancelled";
 
 export const scheduleSlotStartsAt = (slot: SchedulePoint) => {
-  const [year, month, day] = slot.date.split("-").map(Number);
-  const [hours, minutes] = slot.time.split(":").map(Number);
-  return new Date(year, month - 1, day, hours, minutes, 0, 0);
+  const wallTime = Date.parse(`${slot.date}T${slot.time}:00Z`);
+  return new Date(wallTime - studioOffsetMinutes * 60_000);
 };
 
 export const isFutureScheduleSlot = (slot: SchedulePoint, now: Date) =>
@@ -93,7 +108,7 @@ export const filterSchedule = <T extends SchedulePoint>(
         return (
           !isFinishedClass(slot) &&
           slot.status !== "CANCELLED" &&
-          (slot.date >= localDateKey(now) || slot.status === "IN PROGRESS" ||
+          (slot.date >= studioDateKey(now) || slot.status === "IN PROGRESS" ||
             scheduleSlotStartsAt(slot).getTime() + classDurationMinutes(slot.classType) * 60_000 > now.getTime())
         );
       if (filter === "Completed") return isFinishedClass(slot);
@@ -109,11 +124,11 @@ export const timeFromMinutes = (minutes: number) =>
   `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
 
 export const scheduleTimeOptions = (date: string, now: Date) => {
-  const today = localDateKey(now);
+  const today = studioDateKey(now);
   if (date < today) return [];
   const isToday = date === today;
   const nextQuarterHour =
-    Math.floor((now.getHours() * 60 + now.getMinutes()) / 15) * 15 + 15;
+    Math.floor(studioMinutesOfDay(now) / 15) * 15 + 15;
 
   return Array.from({ length: 24 * 4 }, (_, index) => index * 15)
     .filter((minutes) => !isToday || minutes >= nextQuarterHour)
@@ -127,13 +142,10 @@ export const nextAvailableClassSlot = (
 ) => {
   const openingMinutes = 8 * 60;
   const latestStartMinutes = 20 * 60;
-  const todayMinutes = now.getHours() * 60 + now.getMinutes();
+  const todayMinutes = studioMinutesOfDay(now);
 
   for (let dayOffset = 0; dayOffset <= 120; dayOffset += 1) {
-    const day = new Date(now);
-    day.setHours(12, 0, 0, 0);
-    day.setDate(day.getDate() + dayOffset);
-    const date = localDateKey(day);
+    const date = studioDateKeyFromOffset(dayOffset, now);
     const firstStart = dayOffset === 0
       ? Math.max(
           openingMinutes,
@@ -155,9 +167,7 @@ export const nextAvailableClassSlot = (
     }
   }
 
-  const fallback = new Date(now);
-  fallback.setDate(fallback.getDate() + 121);
-  return { date: localDateKey(fallback), time: timeFromMinutes(openingMinutes) };
+  return { date: studioDateKeyFromOffset(121, now), time: timeFromMinutes(openingMinutes) };
 };
 
 export const nextTimeAfterBookingConflict = (
@@ -165,15 +175,11 @@ export const nextTimeAfterBookingConflict = (
 ): BookingTime | undefined => {
   const after = new Date(Math.max(now.getTime(), scheduleSlotStartsAt(requested).getTime()));
   if (!Number.isFinite(after.getTime())) return undefined;
-  const lastBookableDate = new Date(now);
-  lastBookableDate.setDate(lastBookableDate.getDate() + 120);
-  const limit = localDateKey(lastBookableDate);
-  const day = new Date(after);
+  const limit = studioDateKeyFromOffset(120, now);
   const blockers = occupied.filter(bookingBlocksTime);
-  for (let date = localDateKey(day); date <= limit; date = localDateKey(day)) {
+  for (let offset = 0, date = studioDateKey(after); date <= limit; date = studioDateKeyFromOffset(++offset, after)) {
     const time = scheduleTimeOptions(date, after).find((time) =>
       !blockers.some((other) => scheduleSlotsOverlap({ date, time, classType: requested.classType }, other)));
     if (time) return { date, time };
-    day.setDate(day.getDate() + 1);
   }
 };

@@ -67,6 +67,10 @@ import {
   scheduleSlotStartsAt,
   scheduleTimeOptions,
   setScheduleStatus,
+  studioDateFromKey,
+  studioDateKey,
+  studioDateKeyFromOffset,
+  studioMinutesOfDay,
   timeFromMinutes,
   upsertScheduleSlot,
   type ScheduleFilter,
@@ -498,32 +502,22 @@ const deleteCredentials = async (): Promise<void> => {
     SecureStore.deleteItemAsync(CREDENTIALS_KEY),
   ]);
 };
-const localDateKey = (date = new Date()) =>
-  `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
-const dateKeyFromOffset = (days: number, from = new Date()) => {
-  const date = new Date(from);
-  date.setHours(12, 0, 0, 0);
-  date.setDate(date.getDate() + days);
-  return localDateKey(date);
-};
-const dateFromKey = (key: string) => {
-  const [year, month, day] = key.split("-").map(Number);
-  return new Date(year, month - 1, day, 12, 0, 0, 0);
-};
 const classDateLabel = (key: string, long = false) => {
-  const target = dateFromKey(key);
-  const today = dateFromKey(localDateKey());
+  const target = studioDateFromKey(key);
+  const today = studioDateFromKey(studioDateKey());
   const difference = Math.round(
     (target.getTime() - today.getTime()) / (24 * 60 * 60 * 1000),
   );
   const calendarDate = target.toLocaleDateString("en-ZA", {
+    timeZone: "UTC",
     day: "numeric",
     month: long ? "long" : "short",
-    year: target.getFullYear() === today.getFullYear() ? undefined : "numeric",
+    year: target.getUTCFullYear() === today.getUTCFullYear() ? undefined : "numeric",
   });
   if (difference === 0) return long ? `Today, ${calendarDate}` : "Today";
   if (difference === 1) return long ? `Tomorrow, ${calendarDate}` : "Tomorrow";
   return target.toLocaleDateString("en-ZA", {
+    timeZone: "UTC",
     weekday: long ? "long" : "short",
     day: "numeric",
     month: long ? "long" : "short",
@@ -2113,7 +2107,7 @@ function InstructorHome({
 }) {
   const firstName = account.name.split(" ")[0];
   const now = useLiveNow();
-  const today = localDateKey(now);
+  const today = studioDateKey(now);
   const swipeBlockedUntil = useRef<Record<string, number>>({});
   const visibleSchedule = schedule.filter(
     (item) => item.date === selectedDate && item.status !== "CANCELLED",
@@ -2121,7 +2115,7 @@ function InstructorHome({
   const readyCount = visibleSchedule.filter(
     (item) => item.status === "READY" && getPlanTitle(item),
   ).length;
-  const hour = now.getHours();
+  const hour = Math.floor(studioMinutesOfDay(now) / 60);
   const greeting =
     hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
   const beginSwipe = (id: string) => {
@@ -2136,12 +2130,12 @@ function InstructorHome({
     if (selectedDate < today) setSelectedDate(today);
   }, [selectedDate, setSelectedDate, today]);
   const upcomingDays = Array.from({ length: 5 }, (_, offset) => {
-    const key = dateKeyFromOffset(offset, now);
-    const date = dateFromKey(key);
+    const key = studioDateKeyFromOffset(offset, now);
+    const date = studioDateFromKey(key);
     return {
       key,
-      day: date.toLocaleDateString("en-ZA", { weekday: "short" }),
-      number: String(date.getDate()),
+      day: date.toLocaleDateString("en-ZA", { weekday: "short", timeZone: "UTC" }),
+      number: String(date.getUTCDate()),
     };
   });
   return (
@@ -2189,9 +2183,11 @@ function InstructorHome({
               key={key}
               onPress={() => setSelectedDate(key)}
               style={[s.day, selected && s.dayOn]}
-              accessibilityRole="radio"
+              accessibilityRole="button"
               accessibilityLabel={classDateLabel(key, true)}
-              accessibilityState={{ checked: selected }}
+              {...(Platform.OS === "web"
+                ? { "aria-pressed": selected }
+                : { accessibilityState: { selected } })}
             >
               <Text style={[s.dayText, selected && s.roseOnBlush]}>{day}</Text>
               <Text style={[s.dayNumber, selected && s.roseOnBlush]}>
@@ -2207,7 +2203,7 @@ function InstructorHome({
           onPress={create}
           style={s.plan}
           accessibilityRole="button"
-          accessibilityLabel="Plan a class"
+          accessibilityLabel="Plan Class"
         >
           <Plus size={17} color={C.white} />
           <Text style={s.planText}>Plan Class</Text>
@@ -2540,7 +2536,7 @@ function ScheduleManager({
 }) {
   const { confirmAction, showAlert } = useAppDialog();
   const list = useRef<FlatList<ScheduledClass>>(null);
-  const [date, setDate] = useState(dateKeyFromOffset(1));
+  const [date, setDate] = useState(studioDateKeyFromOffset(1));
   const [time, setTime] = useState("");
   const [level, setLevel] = useState("Beginner");
   const [classType, setClassType] = useState<ClassType>("Mat");
@@ -2571,7 +2567,7 @@ function ScheduleManager({
   const resetForm = () => {
     setShowForm(false);
     setEditingId(null);
-    setDate(dateKeyFromOffset(1));
+    setDate(studioDateKeyFromOffset(1));
     setTime("");
     setLevel("Beginner");
     setClassType("Mat");
@@ -2935,8 +2931,8 @@ function ClassDateTime({
   onTimeChange: (time: string) => void;
 }) {
   const [showCalendar, setShowCalendar] = useState(false);
-  const today = dateKeyFromOffset(0, now);
-  const tomorrow = dateKeyFromOffset(1, now);
+  const today = studioDateKeyFromOffset(0, now);
+  const tomorrow = studioDateKeyFromOffset(1, now);
   const customDate = date !== today && date !== tomorrow;
   const chooseDate = (next: string) => {
     onDateChange(next);
@@ -2953,7 +2949,7 @@ function ClassDateTime({
     { label: "Overnight", options: overnight },
   ].filter((section) => section.options.length > 0);
   const { start, end } = time ? classCalendarDates({ date, time, classType }) : {};
-  const endTime = end && timeFromMinutes(end.getHours() * 60 + end.getMinutes());
+  const endTime = end && timeFromMinutes(studioMinutesOfDay(end));
   return (
     <>
       <View style={s.selectGroup}>
@@ -2976,7 +2972,7 @@ function ClassDateTime({
             testID="booking-date-calendar"
             current={date}
             minDate={today}
-            maxDate={dateKeyFromOffset(120, now)}
+            maxDate={studioDateKeyFromOffset(120, now)}
             firstDay={1}
             enableSwipeMonths
             markedDates={{ [date]: { selected: true, selectedColor: C.rose, selectedTextColor: C.white } }}
@@ -3004,7 +3000,7 @@ function ClassDateTime({
       )}
       {start && end && endTime ? (
         <Text style={s.sub}>
-          {time}–{endTime}{start.getDate() !== end.getDate() ? " next day" : ""} · {classDurationMinutes(classType)} min
+          {time}–{endTime}{studioDateKey(start) !== studioDateKey(end) ? " next day" : ""} SAST · {classDurationMinutes(classType)} min
         </Text>
       ) : null}
     </>
@@ -3222,7 +3218,7 @@ function PlanDate({
   canUseBooking?: (slot: ScheduledClass) => boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const [date, setDate] = useState(!bookingLabel && brief.scheduledDate ? brief.scheduledDate : dateKeyFromOffset(1));
+  const [date, setDate] = useState(!bookingLabel && brief.scheduledDate ? brief.scheduledDate : studioDateKeyFromOffset(1));
   const [time, setTime] = useState(!bookingLabel && brief.scheduledTime ? brief.scheduledTime : "");
   const now = useLiveNow();
   const classType = classTypeForEquipment(brief.equipment);
@@ -3255,8 +3251,8 @@ function PlanDate({
       expanded={expanded}
       toggle={() => {
         if (!expanded) {
-          setDate(brief.scheduledDate && brief.scheduledDate >= localDateKey()
-            ? brief.scheduledDate : dateKeyFromOffset(1));
+          setDate(brief.scheduledDate && brief.scheduledDate >= studioDateKey()
+            ? brief.scheduledDate : studioDateKeyFromOffset(1));
           setTime(brief.scheduledTime ?? "");
         }
         setExpanded(!expanded);
@@ -6433,6 +6429,9 @@ function TeachingCountdowns({
   );
 }
 
+// Measure the open session independently of changes to the device clock.
+const teachingClockNow = () => Math.round(performance.now());
+
 function TeachingSession({
   session,
   preferences,
@@ -6468,19 +6467,23 @@ function TeachingSession({
   );
   const savedActiveMs = checkpointActiveMilliseconds(session, movements);
   const [restored] = useState(() => {
-    const sinceCheckpoint = session.held ? 0 : Math.max(0, Date.now() - session.savedAt);
+    const wallTime = Date.now();
+    const clockTime = teachingClockNow();
+    const sinceCheckpoint = session.held ? 0 : Math.max(0, wallTime - session.savedAt);
     const activeMilliseconds = Math.min(limitMs, savedActiveMs + sinceCheckpoint);
     const position = recoverTeachingPosition(session, movements, session.savedAt);
     return {
       ...advanceTeachingClock(position, movements, Math.max(0, activeMilliseconds - savedActiveMs)),
       activeMilliseconds,
+      clockTime,
+      wallTime,
     };
   });
   const [held, setHeld] = useState(session.held);
   const [index, setIndex] = useState(restored.movementIndex);
   const [startedAt] = useState(session.startedAt);
-  const activeMs = useRef(savedActiveMs);
-  const runningSince = useRef<number | null>(session.held ? null : session.savedAt);
+  const activeMs = useRef(restored.activeMilliseconds);
+  const runningSince = useRef<number | null>(session.held ? null : restored.clockTime);
   const completionPlayer = useAudioPlayer(
     require("./assets/class-complete.wav"),
   );
@@ -6500,7 +6503,7 @@ function TeachingSession({
   const activeAt = (now: number) => activeMs.current +
     (runningSince.current === null ? 0 : Math.max(0, now - runningSince.current));
   const remainingAt = (now: number) => Math.max(0, (limitMs - activeAt(now)) / 1000);
-  const displayTime = (movementSeconds: number, now = Date.now()): TeachingTime => {
+  const displayTime = (movementSeconds: number, now = teachingClockNow()): TeachingTime => {
     const classSeconds = remainingAt(now);
     return { classSeconds, movementSeconds: Math.min(movementSeconds, classSeconds) };
   };
@@ -6538,12 +6541,12 @@ function TeachingSession({
       movementIndex,
       remainingSeconds,
       held: isHeld,
-      savedAt: now,
+      savedAt: Date.now(),
       activeMilliseconds: Math.min(limitMs, activeAt(now)),
     });
   };
   const go = (next: number) => {
-    if (endingRef.current || remainingAt(Date.now()) === 0) return;
+    if (endingRef.current || remainingAt(teachingClockNow()) === 0) return;
     const safe = Math.max(0, Math.min(movements.length - 1, next));
     if (safe === indexRef.current || transitioning.current) return;
     transitioning.current = true;
@@ -6561,7 +6564,7 @@ function TeachingSession({
       }),
     ]).start(() => {
       if (endingRef.current) return;
-      const now = Date.now();
+      const now = teachingClockNow();
       const remainingSeconds = movements[safe].duration;
       indexRef.current = safe;
       moveTimeRef.current = remainingSeconds;
@@ -6592,9 +6595,11 @@ function TeachingSession({
     endingRef.current = true;
     if (preferences.vibration)
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    const now = Date.now();
+    const now = teachingClockNow();
     const active = activeAt(now);
-    const endedAt = timeLimitReached ? now - Math.max(0, active - limitMs) : now;
+    const wallTime = restored.wallTime + now - restored.clockTime;
+    const overrun = timeLimitReached ? Math.max(0, active - limitMs) : 0;
+    const endedAt = Math.max(startedAt, wallTime - overrun);
     const total = movements.filter((movement) => !movement.kind).length;
     const result: SessionResult = {
       startedAt,
@@ -6652,7 +6657,7 @@ function TeachingSession({
   };
   useEffect(() => {
     const tick = () => {
-      const now = Date.now();
+      const now = teachingClockNow();
       if (endingRef.current) return;
       const atLimit = remainingAt(now) === 0;
       if (runningSince.current === null && !atLimit) return;
@@ -6684,7 +6689,7 @@ function TeachingSession({
     tick();
     if (held) return;
     const id = setInterval(tick, 1000);
-    const deadline = setTimeout(tick, Math.ceil(remainingAt(Date.now()) * 1000));
+    const deadline = setTimeout(tick, Math.ceil(remainingAt(teachingClockNow()) * 1000));
     return () => {
       clearInterval(id);
       clearTimeout(deadline);
@@ -6699,17 +6704,17 @@ function TeachingSession({
     else confirmEnd();
   };
   const toggleHold = () => {
-    if (endingRef.current || remainingAt(Date.now()) === 0) return;
+    const now = teachingClockNow();
+    if (endingRef.current || remainingAt(now) === 0) return;
     const nextHeld = !held;
-    const now = Date.now();
     advanceMovementClock(now);
     setRunning(!nextHeld, now);
     setHeld(nextHeld);
     saveCheckpoint(indexRef.current, moveTimeRef.current, nextHeld, now);
   };
   const pauseAndExit = () => {
-    if (endingRef.current || remainingAt(Date.now()) === 0) return;
-    const now = Date.now();
+    const now = teachingClockNow();
+    if (endingRef.current || remainingAt(now) === 0) return;
     advanceMovementClock(now);
     setRunning(false, now);
     setHeld(true);
@@ -7035,7 +7040,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     const result = sessionHistory.find((session) => session.scheduledClassId === slot.id);
     return result && !sessionCompleted(result) ? { ...slot, status: "ENDED EARLY" as const } : slot;
   }), [schedule, sessionHistory, draftPlans]);
-  const [homeDate, setHomeDate] = useState(localDateKey());
+  const [homeDate, setHomeDate] = useState(studioDateKey());
   const [scheduleEditId, setScheduleEditId] = useState<string | undefined>();
   const [scheduleReturnScreen, setScheduleReturnScreen] = useState<
     "profile" | "home" | "generated"
@@ -8204,7 +8209,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     setSessionHistory([]);
     setActiveTeachingSession(undefined);
     setSchedule(initialSchedule);
-    setHomeDate(localDateKey());
+    setHomeDate(studioDateKey());
     setAssignmentSlotId(undefined);
     setLibraryMovements(initialLibrary);
     setDeletedMovementIds([]);
@@ -8244,7 +8249,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
       draftPlans: drafts,
       savedPlans: (stored.savedPlans ?? []).map((saved) => fillMissingPlanCues(saved, library)),
       sessionHistory: stored.sessionHistory ?? [],
-      schedule: (stored.schedule ?? initialSchedule).map((slot) => ({ ...slot, date: slot.date ?? localDateKey() })),
+      schedule: (stored.schedule ?? initialSchedule).map((slot) => ({ ...slot, date: slot.date ?? studioDateKey() })),
       libraryMovements: library,
       deletedMovementIds: removedIds,
       recentlyDeleted: pruneRecentlyDeleted(stored.recentlyDeleted ?? []),
@@ -8301,7 +8306,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
     setReviewingFromEditor(false);
     setLibraryFilter("All");
     libraryScrollOffset.current = 0;
-    setHomeDate(localDateKey());
+    setHomeDate(studioDateKey());
     const key = userStorageKey(owner);
     const pending = readPendingBrowserWorkspace(key);
     const raw = pending?.local ?? await AsyncStorage.getItem(key);
