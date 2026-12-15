@@ -203,7 +203,7 @@ test("a legacy cache requires choices for different records when its original re
 
 test("overlapping cross-device bookings keep the plan and offer the next safe start time", () => {
   const date = "2026-12-15";
-  const now = new Date(2026, 11, 15, 10);
+  const now = new Date("2026-12-15T10:00:00+02:00");
   const saved = plan([], { id: "new-plan", status: "saved" });
   const taken = { id: "online", date, time: "14:00", classType: "Reformer", status: "NEEDS PLAN" };
   const requested = { id: "device", date, time: "14:15", status: "READY", planId: saved.id };
@@ -231,7 +231,7 @@ test("overlapping cross-device bookings keep the plan and offer the next safe st
 
 test("keeping an original booking checks whether its old slot conflicts with another pending class", () => {
   const date = "2026-12-15";
-  const now = new Date(2026, 11, 15, 10);
+  const now = new Date("2026-12-15T10:00:00+02:00");
   const original = { id: "original", date, time: "13:00", status: "NEEDS PLAN" };
   const replacement = { ...original, id: "replacement" };
   const taken = { ...original, id: "taken", time: "14:00" };
@@ -438,7 +438,7 @@ test("movement image ownership is limited to the app image directory", () => {
 });
 
 test("today's class times begin at the next quarter hour", () => {
-  const now = new Date(2026, 9, 2, 16, 42, 0);
+  const now = new Date("2026-10-02T16:42:00+02:00");
   const today = scheduleTimeOptions("2026-10-02", now);
   assert.equal(today[0], "16:45");
   assert(!today.includes("08:00"));
@@ -447,7 +447,7 @@ test("today's class times begin at the next quarter hour", () => {
 });
 
 test("next available class slots follow live time and avoid 45-minute overlaps", () => {
-  const now = new Date(2026, 9, 2, 16, 42, 0);
+  const now = new Date("2026-10-02T16:42:00+02:00");
   assert.deepEqual(nextAvailableClassSlot([], now), {
     date: "2026-10-02",
     time: "16:45",
@@ -463,7 +463,7 @@ test("next available class slots follow live time and avoid 45-minute overlaps",
 });
 
 test("next available class slots roll to the next studio day after closing", () => {
-  const now = new Date(2026, 9, 2, 20, 1, 0);
+  const now = new Date("2026-10-02T20:01:00+02:00");
   assert.deepEqual(nextAvailableClassSlot([], now), {
     date: "2026-10-03",
     time: "08:00",
@@ -609,7 +609,7 @@ test("restoring a plan never reopens a class cancelled after deletion", () => {
 });
 
 test("schedule filters separate operational class states", () => {
-  const now = new Date(2026, 9, 21, 10, 0);
+  const now = new Date("2026-10-21T10:00:00+02:00");
   const schedule = [
     { id: "ready", date: "2026-10-22", time: "09:00", status: "READY" },
     { id: "complete", date: "2026-10-20", time: "09:00", status: "COMPLETED" },
@@ -630,13 +630,13 @@ test("today's ready classes stay in the schedule when their start time arrives",
   const ready = { id: "ready", date: "2026-12-04", time: "14:45", status: "READY" };
   const active = { ...ready, id: "ongoing", date: "2026-12-03", status: "IN PROGRESS" };
   const prior = { ...ready, id: "prior", date: "2026-12-03" };
-  for (const now of [new Date(2026, 11, 4, 14, 44), new Date(2026, 11, 4, 14, 45), new Date(2026, 11, 4, 18)]) {
+  for (const now of [new Date("2026-12-04T14:44:00+02:00"), new Date("2026-12-04T14:45:00+02:00"), new Date("2026-12-04T18:00:00+02:00")]) {
     assert.deepEqual(filterSchedule([ready, prior, active], "Upcoming", now).map((slot) => slot.id), ["ongoing", "ready"]);
   }
 });
 
 test("cancelled classes do not block the next available time", () => {
-  const now = new Date(2026, 9, 21, 8, 0);
+  const now = new Date("2026-10-21T08:00:00+02:00");
   assert.deepEqual(
     nextAvailableClassSlot(
       [{ date: "2026-10-21", time: "08:15", status: "CANCELLED" }],
@@ -646,7 +646,7 @@ test("cancelled classes do not block the next available time", () => {
   );
 });
 
-test("native and web calendar events keep the exact booking time and 45-minute duration", () => {
+test("native and web calendar events use studio time and preserve class duration", () => {
   const scheduledClass = {
     id: "class-one",
     date: "2026-10-22",
@@ -655,8 +655,8 @@ test("native and web calendar events keep the exact booking time and 45-minute d
     lesson: "Week 1 / Day 1",
   };
   const { startDate, endDate, title, notes } = classCalendarEvent(scheduledClass);
-  assert.deepEqual(startDate, new Date(2026, 9, 22, 14, 45));
-  assert.deepEqual(endDate, new Date(2026, 9, 22, 15, 30));
+  assert.deepEqual(startDate, new Date("2026-10-22T12:45:00Z"));
+  assert.deepEqual(endDate, new Date("2026-10-22T13:30:00Z"));
   assert.equal(title, "Blush Bodies Beginner Class");
   assert.equal(notes, "Week 1 / Day 1 / 45-minute class");
   const stamp = (date) => date.toISOString().replace(/[-:]/g, "").replace(/\.000Z$/, "Z");
@@ -673,6 +673,10 @@ test("native and web calendar events keep the exact booking time and 45-minute d
   const reformerEvent = classCalendarEvent({ ...scheduledClass, classType: "Reformer" });
   assert.equal(reformerEvent.endDate - reformerEvent.startDate, 50 * 60_000);
   assert.match(reformerEvent.notes, /50-minute class/);
+  const overnight = classCalendarEvent({ ...scheduledClass, time: "23:45" });
+  assert.equal(overnight.endDate.toISOString(), "2026-10-22T22:30:00.000Z");
+  assert.deepEqual(scheduleTimeOptions("2026-10-22", overnight.endDate), []);
+  assert.equal(scheduleTimeOptions("2026-10-23", overnight.endDate)[0], "00:45");
 });
 
 test("countdown cues play once at three, two and one seconds when enabled", () => {
@@ -1350,7 +1354,7 @@ test("mixed Mat and Reformer bookings use the duration of each class", () => {
   assert(scheduleSlotsOverlap(reformer, { ...reformer, classType: "Mat", time: "09:45" }));
   assert(!scheduleSlotsOverlap(reformer, { ...reformer, classType: "Mat", time: "09:50" }));
   assert(!scheduleSlotsOverlap({ ...reformer, classType: "Mat" }, { ...reformer, time: "09:45" }));
-  assert.equal(nextAvailableClassSlot([reformer], new Date(2026, 9, 2, 8, 59)).time, "10:00");
+  assert.equal(nextAvailableClassSlot([reformer], new Date("2026-10-02T08:59:00+02:00")).time, "10:00");
 });
 
 test("reviewed Reformer reference cards track distinct pages and optional box equipment", () => {
@@ -1653,7 +1657,7 @@ test("workspace sync metadata keeps the revision used by a locally pending save"
 });
 
 test("classes ended early appear in history and cannot appear as upcoming", () => {
-  const now = new Date(2026, 10, 25, 8);
+  const now = new Date("2026-11-25T08:00:00+02:00");
   const ended = { id: "early", status: "ENDED EARLY", date: "2026-11-26", time: "09:00" };
   assert.deepEqual(filterSchedule([ended], "Upcoming", now), []);
   assert.deepEqual(filterSchedule([ended], "Completed", now), [ended]);

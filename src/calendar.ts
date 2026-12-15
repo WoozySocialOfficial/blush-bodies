@@ -1,4 +1,5 @@
 import { classDurationMinutes, type ClassType } from "./planning.ts";
+import { scheduleSlotStartsAt } from "./scheduling.ts";
 
 type CalendarClass = {
   id: string;
@@ -25,9 +26,7 @@ const escapeCalendarText = (value: string) =>
 export const classCalendarDates = (
   scheduledClass: Pick<CalendarClass, "date" | "time" | "classType">,
 ) => {
-  const [year, month, day] = scheduledClass.date.split("-").map(Number);
-  const [hours, minutes] = scheduledClass.time.split(":").map(Number);
-  const start = new Date(year, month - 1, day, hours, minutes, 0, 0);
+  const start = scheduleSlotStartsAt(scheduledClass);
   return {
     start,
     end: new Date(start.getTime() + classDurationMinutes(scheduledClass.classType) * 60 * 1000),
