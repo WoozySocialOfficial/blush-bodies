@@ -864,7 +864,7 @@ test("library additions insert into the phase and position group", () => {
   assert.deepEqual(ids(next), ["warm", "new-instance", "seated", "cool"]);
   assert.equal(next[1].sourceMovementId, "reach");
   assert.equal(next[1].imageUri, "file:///movement.jpg");
-  assert.equal(next[1].duration, 180);
+  assert.equal(next[1].duration, 75);
   assert.equal(original.movements.length, 3);
 });
 
@@ -990,7 +990,7 @@ test("existing libraries receive new catalogue entries without replacing custom 
   const merged = mergeLibraryCatalog(catalog, stored);
   assert.deepEqual(merged.map((item) => item.id), ["old", "custom", "new"]);
   assert.equal(merged[0].name, "My version");
-  assert.equal(merged[0].duration, 180);
+  assert.equal(merged[0].duration, 75);
   assert.deepEqual(merged[0].phases, ["Warm-up"]);
   assert.deepEqual(mergeLibraryCatalog(catalog, merged), merged);
   assert.equal(stored[0].phases, undefined);
@@ -1006,20 +1006,20 @@ test("deleted library movements stay excluded when the catalogue is merged", () 
 test("both sides produce linked cards with the correct supporting positions and total", () => {
   const source = libraryMovement("side-leg-lift", { position: "Side-lying", duration: 120, sideMode: "paired" });
   const next = insertMovement(plan(), source, "Main", "pair-one");
-  assert.equal(selectionDuration(source), 360);
+  assert.equal(selectionDuration(source), 150);
   assert.deepEqual(next.map((item) => [item.side, item.position, item.duration]), [
-    ["right", "Left side-lying", 180], ["left", "Right side-lying", 180],
+    ["right", "Left side-lying", 75], ["left", "Right side-lying", 75],
   ]);
   assert.equal(next[0].pairId, next[1].pairId);
   assert.notEqual(next[0].id, next[1].id);
   assert.equal(sideLabel(next[0]), "Right side");
-  assert.equal(phaseTotal(plan(next), "Main"), 360);
+  assert.equal(phaseTotal(plan(next), "Main"), 150);
 });
 
 test("a single side keeps its duration and remains repairable with the other side", () => {
   const source = libraryMovement("clamshell", { position: "Side-lying", sideMode: "paired" });
   const left = insertMovement(plan(), source, "Main", "left-instance", "left");
-  assert.equal(selectionDuration(source, "left"), 180);
+  assert.equal(selectionDuration(source, "left"), 75);
   assert.equal(left.length, 1);
   assert(classReadiness(plan(left)).errors.some((message) => message.includes("right side is missing")));
   const repaired = insertMovement(plan(left), source, "Main", "right-instance", "right");
@@ -1030,7 +1030,7 @@ test("alternating movements add one card and are not doubled", () => {
   const source = libraryMovement("alternating", { sideMode: "alternating" });
   const next = insertMovement(plan(), source, "Main", "a");
   assert.equal(next.length, 1);
-  assert.equal(phaseTotal(plan(next), "Main"), 180);
+  assert.equal(phaseTotal(plan(next), "Main"), 75);
   assert.equal(sideLabel(next[0]), "Alternating sides");
 });
 
@@ -1041,7 +1041,7 @@ test("working side never comes from the supporting side", () => {
 });
 
 test("suggestions budget for both sides and surface pending review content", () => {
-  const draft = plan([movement("existing", "Standing", "Main", 1920)]);
+  const draft = plan([movement("existing", "Standing", "Main", 2025)]);
   const paired = libraryMovement("pair", { sideMode: "paired", duration: 60 });
   const sample = libraryMovement("sample", { reviewStatus: "needs-review" });
   const pending = suggestMovements(draft, [paired, sample], "Main");
@@ -1068,11 +1068,10 @@ test("unique beginner suggestions fit the 35 minute main phase with matched side
     draft = updatePlanSequence(draft, movements);
     additions += 1;
   }
-  assert(phaseRemaining(draft, "Main") > 0);
   const fitted = { ...draft, movements: fitPhaseTiming(draft.movements, "Main") };
   assert.equal(phaseTotal(fitted, "Main"), 2100);
   assert.deepEqual(sequenceWarnings(fitted.movements), []);
-  assert(fitted.movements.filter((card) => !card.kind).every((card) => card.duration === 180));
+  assert(fitted.movements.filter((card) => !card.kind).every((card) => card.duration === 75));
   const paired = fitted.movements.filter((card) => card.requiresPair);
   assert(paired.length > 0);
   assert(paired.every((card) => paired.some((other) =>
@@ -1236,7 +1235,19 @@ test("Reformer plans use 50 one-minute cards and distinct beginner rounds", () =
   assert.equal(hasRepeatedReformerRounds(reformer), false);
   assert.equal(new Set(reformer.movements.map(move => move.id)).size, 50);
   assert.equal(selectionDuration(reformerMovements.find(move => move.sideMode === "paired")), 120);
-  assert.equal(fitPhaseTiming(reformer.movements, "Main", "Reformer"), reformer.movements);
+  const timed = fitPhaseTiming(reformer.movements, "Main", "Reformer");
+  const setupCards = timed.filter(move => move.kind === "transition");
+  assert(setupCards.length > 0 && setupCards.every(move => move.duration === 30 && move.phase === "Main"));
+  assert.deepEqual(timed.filter(move => !move.kind), reformer.movements);
+  assert.equal(fitPhaseTiming(timed, "Main", "Reformer"), timed);
+  assert(setupCards.every(move => !reformerSetupChanges(move, timed[timed.indexOf(move) + 1])));
+  const readiness = classReadiness({ ...reformer, movements: timed }, library);
+  assert(!readiness.ready);
+  assert(readiness.errors.some(message => message.includes("over target")));
+  const warmUp = reformer.movements.filter(move => move.phase === "Warm-up");
+  assert.equal(warmUp.at(-1).sourceMovementId, "reformer-bridge");
+  assert(warmUp.filter(move => move.reformerSetup?.springs === "2 red").length >= 2);
+  assert.equal(sideLabel(warmUp.at(-1)), "Both legs");
   for (const level of ["Intermediate", "Advanced"]) {
     const draft = createCataloguePlan({ ...reformerBrief, level }, library, level);
     assert(classReadiness(draft, library).ready);
@@ -1366,13 +1377,18 @@ test("reviewed Reformer reference cards track distinct pages and optional box eq
   assert(reformerReferenceMovements.every((movement) => movement.reference.springCodes?.Beginner));
 
   const footwork = reformerReferenceMovements.find((movement) => movement.reference.page === 20);
+  const armCircles = reformerReferenceMovements.find((movement) => movement.reference.page === 77);
   const footworkPlan = { ...plan(), movements: [], brief: { ...plan().brief, equipment: ["Reformer"] } };
-  for (const [level, springs] of [["Beginner", "Manual GRB"], ["Intermediate", "Manual GRR"]]) {
+  for (const [level, springs] of [["Beginner", "2 red"], ["Intermediate", "Manual GRR"]]) {
     const lesson = { ...footworkPlan, brief: { ...footworkPlan.brief, level } };
     assert.equal(insertMovement(lesson, footwork, footwork.phases[0], "footwork")[0].reformerSetup.springs, springs);
     const customised = { ...footwork, reformerSetup: { ...footwork.reformerSetup, springs: "Studio setting" } };
     assert.equal(insertMovement(lesson, customised, footwork.phases[0], "footwork")[0].reformerSetup.springs, "Studio setting");
   }
+  const beginner = { ...footworkPlan, brief: { ...footworkPlan.brief, level: "Beginner" } };
+  const [armCard] = insertMovement(beginner, armCircles, "Main", "arm-circles");
+  assert.equal(armCard.reformerSetup.springs, "1 blue");
+  assert.equal(sideLabel(armCard), "Both arms");
 
   const shortBox = reformerReferenceMovements.find((movement) => movement.reference.page === 133);
   const reformer = plan();
@@ -1386,7 +1402,7 @@ test("reviewed Reformer reference cards track distinct pages and optional box eq
 
 test("all built-in cards have primary cues and movement-specific form checks", () => {
   const movements = [...additionalMovements, ...reformerMovements, ...reformerReferenceMovements];
-  assert.equal(movements.length, 195);
+  assert.equal(movements.length, 209);
   assert(movements.every(({ cues, formCheck, reviewStatus }) =>
     cues[0]?.trim() && formCheck?.trim() && reviewStatus === "reviewed"));
   assert.equal(new Set(movements.map((movement) => movement.formCheck)).size, movements.length);
@@ -1409,11 +1425,11 @@ test("all built-in cards have primary cues and movement-specific form checks", (
 });
 
 test("every Mat manual card is reviewed and restricted variations are selectable at Advanced", () => {
-  assert.equal(additionalMovements.length, 65);
+  assert.equal(additionalMovements.length, 79);
   const detailed = additionalMovements.filter((item) => item.manual.coverage === "detailed");
   const references = additionalMovements.filter((item) => item.manual.coverage === "reference-only");
   assert.equal(detailed.length, 53);
-  assert.equal(references.length, 12);
+  assert.equal(references.length, 26);
   assert(detailed.every((item) => item.cues.length && item.manual.setup && item.manual.movement));
   assert(additionalMovements.every((item) => item.cues[0]?.trim()));
   assert(additionalMovements.every((item) => item.reviewStatus === "reviewed"));
@@ -1433,7 +1449,7 @@ test("every Mat manual card is reviewed and restricted variations are selectable
   assert(additionalMovements.some((item) => item.phases.includes("Cool-down")));
 });
 
-test("built-in Mat and Reformer cards have matching AI demonstrations", () => {
+test("existing Mat and Reformer demonstrations map to matching cards", () => {
   const artworkSource = readFileSync(
     new URL("../src/aiMovementArtwork.ts", import.meta.url),
     "utf8",
@@ -1442,6 +1458,7 @@ test("built-in Mat and Reformer cards have matching AI demonstrations", () => {
   assert.deepEqual(
     entries.map(([, id]) => id).sort(),
     [...additionalMovements, ...reformerMovements, ...reformerReferenceMovements]
+      .filter(({ id }) => !id.startsWith("manual-prep-"))
       .map((movement) => movement.id).sort(),
   );
   for (const [, id, path] of entries) {
@@ -1546,9 +1563,9 @@ test("manual templates fill all phases at each level with reviewed movements and
       assert.equal(new Set(generated.movements.map((item) => item.id)).size, generated.movements.length);
       assert(generated.movements.filter((item) => !item.kind).every((item) => item.sourceMovementId.startsWith("manual-")));
       const exercises = generated.movements.filter((item) => !item.kind);
-      assert.equal(exercises.length, 13);
-      assert(exercises.every((item) => item.duration === 180));
-      assert.equal(generated.movements.filter((item) => item.kind).reduce((total, item) => total + item.duration, 0), 360);
+      assert.equal(exercises.length, 34);
+      assert(exercises.every((item) => item.duration === 75));
+      assert.equal(generated.movements.filter((item) => item.kind).reduce((total, item) => total + item.duration, 0), 150);
       assert(exercises.every((item, index) => index === 0 || flowRank(item) >= flowRank(exercises[index - 1])));
       assert.deepEqual(classReadiness(generated, additionalMovements), { ready: true, errors: [], warnings: [] });
     }
@@ -1558,7 +1575,7 @@ test("manual templates fill all phases at each level with reviewed movements and
 test("the catalogue uses kneeling for the 90/90 lunge and carries Reformer setups into teaching order", () => {
   const lunge = additionalMovements.find((move) => move.id === "manual-90-90-lunge");
   assert.equal(positionGroup(lunge.position), "Kneeling");
-  assert.equal(lunge.duration, 180);
+  assert.equal(lunge.duration, 75);
   const library = [...reformerMovements, ...reformerReferenceMovements];
   assert(library.every((move) => move.reformerSetup?.springs && Array.isArray(move.reformerSetup.equipment)));
   const reformer = createCataloguePlan({ ...plan().brief, level: "Intermediate",

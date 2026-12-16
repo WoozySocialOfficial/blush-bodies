@@ -90,15 +90,15 @@ const referenceSeries: ReferenceSeries[] = [
     phase: "Main",
     exercises: [
       {
-        page: 33, name: "Seated Offering",
+        page: 33, name: "Offering",
         cue: "Begin with elbows bent and palms up. Reach both handles forward together, keeping your chest tall as the elbows return.",
       },
       {
-        page: 39, name: "Long-Sit Biceps Curl",
+        page: 39, name: "Bicep Curl",
         cue: "Face the pulleys with legs long. Keep the upper arms lifted while the elbows bend to bring the handles toward eye level.",
       },
       {
-        page: 40, name: "Strap Shoulder Blade Draw",
+        page: 40, name: "Shoulder Retraction",
         cue: "Reach both arms forward. Bring the shoulder blades slightly closer together with the elbows still long, then release slowly.",
       },
       {
@@ -471,7 +471,7 @@ const referenceSeries: ReferenceSeries[] = [
         cue: "Hinge over the foot on the floor as the carriage leg lengthens behind you. Return without turning the pelvis.",
       },
       {
-        page: 122, name: "Floor-Supported Parallel Scooter", level: "Beginner", sideMode: "paired",
+        page: 122, name: "Scooter in Neutral", level: "Beginner", sideMode: "paired",
         cue: "Hold the floor leg in a small squat. Bend and straighten the carriage leg without changing the supporting knee angle.",
       },
       {
@@ -711,7 +711,19 @@ export const reformerReferenceMovements: LibraryMovement[] = referenceSeries.fla
     cues: [exercise.cue],
     formCheck: reformerReferenceFormChecks[exercise.page],
     sideMode: exercise.sideMode ?? "together",
-    reformerSetup: { group: setupBySeries[name][0], equipment: setupBySeries[name][1], springs: "Instructor sets" },
+    reformerSetup: {
+      group: setupBySeries[name][0],
+      equipment: name === "Feet in Straps" || name === "Side-Lying Leg Straps" ? ["Feet in straps"]
+        : name === "Supine Arm Straps" || name === "Seated Strap Work" ? ["Hands in straps"]
+        : setupBySeries[name][1],
+      springs: "Instructor sets",
+      ...(!exercise.sideMode && ["Footwork", "Bridges", "Feet in Straps"].includes(name)
+        ? { bothLimbs: "legs" as const }
+        : !exercise.sideMode && ["Supine Arm Straps", "Seated Strap Work"].includes(name)
+          ? { bothLimbs: "arms" as const } : {}),
+    },
+    ...(name === "Supine Arm Straps" ? { beginnerSprings: "1 blue" }
+      : name === "Footwork" && !exercise.sideMode ? { beginnerSprings: "2 red" } : {}),
     reviewStatus: "reviewed",
     catalogueVersion: "reformer-catalogue-v2",
     aliases: [name],

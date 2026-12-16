@@ -55,7 +55,8 @@ const isStatus = (value: unknown) => isString(value) &&
   ["READY", "NEEDS PLAN", "DRAFT", "IN PROGRESS", "COMPLETED", "ENDED EARLY", "CANCELLED"].includes(value);
 const isPhase = (value: unknown) => PHASES.some((phase) => phase === value);
 const isReformerSetup = (value: unknown) =>
-  isRecord(value) && isFiniteNumber(value.group) && isString(value.springs) && isStringList(value.equipment);
+  isRecord(value) && isFiniteNumber(value.group) && isString(value.springs) && isStringList(value.equipment) &&
+  (value.bothLimbs === undefined || value.bothLimbs === "arms" || value.bothLimbs === "legs");
 
 const isPlanMovement = (value: unknown) =>
   isRecord(value) && isString(value.id) && isString(value.title) && isString(value.position) &&

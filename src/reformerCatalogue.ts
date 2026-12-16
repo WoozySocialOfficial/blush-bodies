@@ -37,7 +37,7 @@ const starterExercises: ReformerExercise[] = [
     cue: "Alternate the heels one at a time. Keep the pelvis quiet and make each change smooth.",
   },
   {
-    id: "bridge", name: "Reformer Bridge", position: "Supine", phase: "Main",
+    id: "bridge", name: "Reformer Bridge", position: "Supine", phase: ["Warm-up", "Main"],
     cue: "Confirm the headrest is flat. Keep the carriage steady as you lift the hips and lower them with control.",
   },
   {
@@ -90,11 +90,20 @@ export const reformerMovements: LibraryMovement[] = starterExercises.map(({ id, 
   formCheck: reformerStarterFormChecks[id],
   sideMode: sideMode ?? "together",
   reformerSetup: {
-    group: phase === "Cool-down" ? 5 : /arm-press|frog-press|leg-circles|seated-/.test(id) ? 1 : 0,
+    group: phase === "Cool-down" ? 5 : /bridge|arm-press|frog-press|leg-circles|seated-/.test(id) ? 1 : 0,
     springs: "Instructor sets",
-    equipment: /arm-press|frog-press|leg-circles|seated-/.test(id) ? ["Straps"]
+    equipment: /arm-press|seated-/.test(id) ? ["Hands in straps"]
+      : /frog-press|leg-circles/.test(id) ? ["Feet in straps"]
       : /breathing|pelvic-tilts|closing-breath/.test(id) ? [] : ["Footbar"],
+    ...(/^footwork-|^(bridge|frog-press|leg-circles)$/.test(id) ? { bothLimbs: "legs" as const }
+      : /^(arm-press|seated-row|seated-biceps)$/.test(id) ? { bothLimbs: "arms" as const } : {}),
   },
   reviewStatus: "reviewed",
+  ...(/^footwork-/.test(id) ? { beginnerSprings: "2 red" }
+    : id === "arm-press" ? { beginnerSprings: "1 blue" } : {}),
+  ...(id === "bridge" ? { reference: {
+    document: "Contemporary Reformer Pilates Exercise Manual", page: 29,
+    springCodes: { Beginner: "RRY", Intermediate: "RBY" },
+  } } : {}),
   catalogueVersion: "reformer-catalogue-v2",
 }));
