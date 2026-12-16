@@ -183,15 +183,20 @@ export const createCataloguePlan = (
       for (const round of reformerRounds)
         plan = fillCataloguePhase(plan, eligible, { phase, round, seconds: reformerRoundSeconds, limit: Infinity }, pickReformerMain);
     } else {
-      if (starterReformer && phase === "Warm-up") {
-        // Prefer phase-specific exercises so the broader pool stays available for Main.
+      if (phase === "Warm-up") {
+        const bridge = eligible.find((move) => move.id === "reformer-bridge");
+        const footwork = eligible.filter((move) => move.reformerSetup?.bothLimbs === "legs" &&
+          move.reformerSetup.group === 0 && move.phases?.includes(phase));
+        plan = fillCataloguePhase(plan, footwork, { phase, seconds: 2 * movementDurationSeconds("Reformer") }, pick);
+        if (bridge && suggestMovements(plan, [bridge], phase).length)
+          plan = { ...plan, movements: insertMovement(plan, bridge, phase, `${id}-${++count}`) };
         const phaseOnly = eligible.filter((move) => move.phases?.length === 1 && move.phases[0] === phase);
         plan = fillCataloguePhase(plan, phaseOnly, { phase, seconds: phaseRemaining(plan, phase) }, pick);
       }
       plan = fillCataloguePhase(plan, eligible, { phase, seconds: phaseRemaining(plan, phase), limit: Infinity },
         phase === "Main" ? pickReformerMain : pick);
     }
-    plan = { ...plan, movements: fitPhaseTiming(plan.movements, phase, classType) };
+    if (mat) plan = { ...plan, movements: fitPhaseTiming(plan.movements, phase, classType) };
   }
   return buildMainRounds ? alignReformerRounds(plan) : plan;
 };
@@ -268,4 +273,4 @@ export const replaceCatalogueMovement = (
 
 export const isLegacyReformerPlan = (plan: ClassPlan) =>
   classTypeForEquipment(plan.brief.equipment) === "Reformer" &&
-  plan.movements.some((move) => move.duration !== movementDurationSeconds("Reformer"));
+  plan.movements.some((move) => !move.kind && move.duration !== movementDurationSeconds("Reformer"));

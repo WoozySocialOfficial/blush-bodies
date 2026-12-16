@@ -3586,7 +3586,7 @@ function Classes({
   const transitionCards = fittedPhase.filter((movement) => movement.phase === phase && movement.kind);
   const addsOnlyTransitionTime = addedTime > 0 && phaseMovements.every((movement) =>
     !movement.kind && movement.duration === movementDurationSeconds(classType));
-  const timingAction = addsOnlyTransitionTime
+  const timingAction = classType === "Reformer" ? "Time setup changes" : addsOnlyTransitionTime
     ? `Add ${fmt(addedTime)} of ${transitionCards.length === 1 && transitionCards[0].title !== "Position transition"
       ? transitionCards[0].title.toLowerCase() : "transition time"}`
     : `Fit ${phase.toLowerCase()} to ${fmt(phaseTarget(phase, classType))}`;
@@ -3605,6 +3605,7 @@ function Classes({
     change(nextMode === "auto" ? orderMovementsByPosition(movements) : movements, nextMode);
   const move = (index: number, target: number) => {
     if (index === target || !plan.movements[index] ||
+        (classType === "Reformer" && plan.movements[index].kind) ||
         !sameSequenceSection(plan.movements[index], plan.movements[target])) return;
     const next = [...plan.movements];
     const [movement] = next.splice(index, 1);
@@ -3629,18 +3630,24 @@ function Classes({
   };
   const remove = (index: number) =>
     applyChange(plan.movements.filter((_, i) => i !== index));
-  const canMoveEarlier = (index: number) =>
-    sameSequenceSection(plan.movements[index], plan.movements[index - 1]);
-  const canMoveLater = (index: number) =>
-    sameSequenceSection(plan.movements[index], plan.movements[index + 1]);
+  const moveTarget = (index: number, direction: -1 | 1) => {
+    let target = index + direction;
+    if (classType === "Reformer") {
+      if (plan.movements[index].kind) return -1;
+      while (plan.movements[target]?.kind) target += direction;
+    }
+    return sameSequenceSection(plan.movements[index], plan.movements[target]) ? target : -1;
+  };
+  const canMoveEarlier = (index: number) => moveTarget(index, -1) >= 0;
+  const canMoveLater = (index: number) => moveTarget(index, 1) >= 0;
   const openMovementActions = (index: number) => {
     const actions: DialogAction[] = [];
     const movement = plan.movements[index];
     const source = library.find((item) => item.id === movementSourceId(movement));
     if (source?.reviewStatus === "needs-review")
       actions.push({ text: "Review Movement", onPress: () => reviewMovement(source, movement.phase) });
-    if (canMoveEarlier(index)) actions.push({ text: "Move Earlier", onPress: () => move(index, index - 1) });
-    if (canMoveLater(index)) actions.push({ text: "Move Later", onPress: () => move(index, index + 1) });
+    if (canMoveEarlier(index)) actions.push({ text: "Move Earlier", onPress: () => move(index, moveTarget(index, -1)) });
+    if (canMoveLater(index)) actions.push({ text: "Move Later", onPress: () => move(index, moveTarget(index, 1)) });
     if (!movement.kind) actions.push({ text: "Replace Movement", onPress: () => replace(index) });
     actions.push(
       { text: movement.kind ? "Remove Transition" : "Remove Movement", onPress: () => remove(index), style: "destructive" },
@@ -3834,7 +3841,9 @@ function Classes({
               ]} />
             ) : null}
             <Pressable onPress={() => beginEdit(index)} style={s.editorMain}
-              accessibilityRole="button" accessibilityLabel={`Edit ${movementLabel(movement)}`}>
+              disabled={classType === "Reformer" && !!movement.kind}
+              accessibilityRole={classType === "Reformer" && movement.kind ? undefined : "button"}
+              accessibilityLabel={classType === "Reformer" && movement.kind ? undefined : `Edit ${movementLabel(movement)}`}>
               {!movement.kind ? <View style={s.sequenceThumbnail}>
                 <MovementVisual
                   movement={movement}
@@ -3858,10 +3867,12 @@ function Classes({
                 </Text> : null}
               </View>
             </Pressable>
-              <Pressable onPress={() => openMovementActions(index)} style={s.editorUndo}
-                accessibilityRole="button" accessibilityLabel={`Actions for ${movementLabel(movement)}`}>
-                <Ellipsis size={20} color={C.rose} />
-              </Pressable>
+              {classType === "Reformer" && movement.kind ? null : (
+                <Pressable onPress={() => openMovementActions(index)} style={s.editorUndo}
+                  accessibilityRole="button" accessibilityLabel={`Actions for ${movementLabel(movement)}`}>
+                  <Ellipsis size={20} color={C.rose} />
+                </Pressable>
+              )}
           </Animated.View>
           </Fragment>
         ))}

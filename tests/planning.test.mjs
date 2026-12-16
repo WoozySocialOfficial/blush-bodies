@@ -1235,7 +1235,19 @@ test("Reformer plans use 50 one-minute cards and distinct beginner rounds", () =
   assert.equal(hasRepeatedReformerRounds(reformer), false);
   assert.equal(new Set(reformer.movements.map(move => move.id)).size, 50);
   assert.equal(selectionDuration(reformerMovements.find(move => move.sideMode === "paired")), 120);
-  assert.equal(fitPhaseTiming(reformer.movements, "Main", "Reformer"), reformer.movements);
+  const timed = fitPhaseTiming(reformer.movements, "Main", "Reformer");
+  const setupCards = timed.filter(move => move.kind === "transition");
+  assert(setupCards.length > 0 && setupCards.every(move => move.duration === 30 && move.phase === "Main"));
+  assert.deepEqual(timed.filter(move => !move.kind), reformer.movements);
+  assert.equal(fitPhaseTiming(timed, "Main", "Reformer"), timed);
+  assert(setupCards.every(move => !reformerSetupChanges(move, timed[timed.indexOf(move) + 1])));
+  const readiness = classReadiness({ ...reformer, movements: timed }, library);
+  assert(!readiness.ready);
+  assert(readiness.errors.some(message => message.includes("over target")));
+  const warmUp = reformer.movements.filter(move => move.phase === "Warm-up");
+  assert.equal(warmUp.at(-1).sourceMovementId, "reformer-bridge");
+  assert(warmUp.filter(move => move.reformerSetup?.springs === "2 red").length >= 2);
+  assert.equal(sideLabel(warmUp.at(-1)), "Both legs");
   for (const level of ["Intermediate", "Advanced"]) {
     const draft = createCataloguePlan({ ...reformerBrief, level }, library, level);
     assert(classReadiness(draft, library).ready);
@@ -1365,13 +1377,18 @@ test("reviewed Reformer reference cards track distinct pages and optional box eq
   assert(reformerReferenceMovements.every((movement) => movement.reference.springCodes?.Beginner));
 
   const footwork = reformerReferenceMovements.find((movement) => movement.reference.page === 20);
+  const armCircles = reformerReferenceMovements.find((movement) => movement.reference.page === 77);
   const footworkPlan = { ...plan(), movements: [], brief: { ...plan().brief, equipment: ["Reformer"] } };
-  for (const [level, springs] of [["Beginner", "Manual GRB"], ["Intermediate", "Manual GRR"]]) {
+  for (const [level, springs] of [["Beginner", "2 red"], ["Intermediate", "Manual GRR"]]) {
     const lesson = { ...footworkPlan, brief: { ...footworkPlan.brief, level } };
     assert.equal(insertMovement(lesson, footwork, footwork.phases[0], "footwork")[0].reformerSetup.springs, springs);
     const customised = { ...footwork, reformerSetup: { ...footwork.reformerSetup, springs: "Studio setting" } };
     assert.equal(insertMovement(lesson, customised, footwork.phases[0], "footwork")[0].reformerSetup.springs, "Studio setting");
   }
+  const beginner = { ...footworkPlan, brief: { ...footworkPlan.brief, level: "Beginner" } };
+  const [armCard] = insertMovement(beginner, armCircles, "Main", "arm-circles");
+  assert.equal(armCard.reformerSetup.springs, "1 blue");
+  assert.equal(sideLabel(armCard), "Both arms");
 
   const shortBox = reformerReferenceMovements.find((movement) => movement.reference.page === 133);
   const reformer = plan();
