@@ -4,7 +4,8 @@ export type SideSelection = "both" | "left" | "right";
 export type WorkingSide = SideSelection | "alternating";
 export type ClassLevel = "Beginner" | "Intermediate" | "Advanced";
 export type ClassType = "Mat" | "Reformer";
-export const MOVEMENT_DURATION_SECONDS = 180;
+export const MOVEMENT_DURATION_SECONDS = 75;
+export const MAT_MAIN_TRANSITION_SECONDS = 150;
 export type ReformerSetup = { group: number; springs: string; equipment: string[] };
 const REFORMER_MOVEMENT_SECONDS = 60;
 export const classDurationMinutes = (type: ClassType = "Mat") => type === "Reformer" ? 50 : 45;
@@ -312,8 +313,12 @@ export const orderMovementsByPosition = (movements: PlanMovement[]) => {
         families.get(b.pairId ?? movementSourceId(b))!,
     );
   });
-  return PHASES.reduce((result, phase) => movements.some((move) => move.kind && move.phase === phase)
-    ? fitPhaseTiming(result, phase) : result, ordered);
+  return PHASES.reduce((result, phase) => {
+    const reservedTransitionTime = movements.reduce((seconds, move) =>
+      seconds + (move.kind && move.phase === phase ? move.duration : 0), 0);
+    return reservedTransitionTime > 0
+      ? fitPhaseTiming(result, phase, "Mat", { reservedTransitionTime }) : result;
+  }, ordered);
 };
 
 export const sequenceForTeaching = (plan: ClassPlan) => {
@@ -426,13 +431,20 @@ export const insertMovement = (
   return plan.sequenceMode === "manual" ? next : orderMovementsByPosition(next);
 };
 
-export const fitPhaseTiming = (movements: PlanMovement[], phase: Phase, type: ClassType = "Mat") => {
+export const fitPhaseTiming = (
+  movements: PlanMovement[], phase: Phase, type: ClassType = "Mat", options: { reservedTransitionTime?: number } = {},
+) => {
   if (type === "Reformer") return movements;
   const cards = movements.filter((card) => card.phase === phase && !card.kind);
   const target = phaseTarget(phase);
-  let remaining = target - cards.length * MOVEMENT_DURATION_SECONDS;
+  const preserveExerciseTimes = options.reservedTransitionTime !== undefined;
+  const exerciseTime = cards.reduce((seconds, card) => seconds +
+    (preserveExerciseTimes ? card.duration : MOVEMENT_DURATION_SECONDS), 0);
+  let remaining = target - exerciseTime;
   if (!cards.length || remaining < 0) return movements;
-  const addTime = remaining < MOVEMENT_DURATION_SECONDS;
+  const transitionBudget = options.reservedTransitionTime ??
+    (phase === "Main" ? MAT_MAIN_TRANSITION_SECONDS : MOVEMENT_DURATION_SECONDS - 1);
+  const addTime = remaining <= transitionBudget;
   let previous = movements.slice(0, movements.indexOf(cards[0])).findLast((move) => !move.kind);
   const fitted: PlanMovement[] = [];
   for (const card of cards) {
@@ -443,7 +455,7 @@ export const fitPhaseTiming = (movements: PlanMovement[], phase: Phase, type: Cl
         position: card.position, duration, cue });
       remaining -= duration;
     }
-    fitted.push({ ...card, duration: MOVEMENT_DURATION_SECONDS });
+    fitted.push(preserveExerciseTimes ? card : { ...card, duration: MOVEMENT_DURATION_SECONDS });
     previous = card;
   }
   if (addTime && remaining > 0) {

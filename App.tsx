@@ -6723,6 +6723,7 @@ function TeachingSession({
   };
   const upcoming = movements[index + 1];
   const classLevel = planLevel(plan);
+  const textOnlyMatMovement = !current.imageUri && movementSourceId(current).startsWith("manual-prep-");
   const currentUsesManualArtwork =
     !current.imageUri && movementSourceId(current).startsWith("manual-");
   const upcomingUsesManualArtwork = upcoming
@@ -6741,7 +6742,7 @@ function TeachingSession({
           <Text style={s.addMovementText}>Pause for setup</Text>
         </Pressable>
       ) : null}
-      {current.kind || preferences.teachingMode === "Guided" ? (
+      {current.kind || textOnlyMatMovement || preferences.teachingMode === "Guided" ? (
         <View style={[s.movementCue, veryCompactTeachingView && s.movementCueVeryCompact]}>
           <Text style={[s.label, s.movementCueLabel]}>COACHING CUE</Text>
           <Text style={[s.movementCueText, veryCompactTeachingView && s.movementCueTextVeryCompact]}>
@@ -6766,7 +6767,7 @@ function TeachingSession({
       ]}>{current.title}</Text>
       {sideLabel(current) ? <Text style={[s.sub, s.movementWorkingSide]}>Participant · {sideLabel(current)}</Text> : null}
       {veryCompactTeachingView ? movementInstructions : null}
-      {!current.kind ? <View
+      {!current.kind && !textOnlyMatMovement ? <View
         style={[
           s.movementArtwork,
           currentUsesManualArtwork && s.movementArtworkManual,
