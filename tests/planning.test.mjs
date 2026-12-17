@@ -1458,7 +1458,6 @@ test("existing Mat and Reformer demonstrations map to matching cards", () => {
   assert.deepEqual(
     entries.map(([, id]) => id).sort(),
     [...additionalMovements, ...reformerMovements, ...reformerReferenceMovements]
-      .filter(({ id }) => !id.startsWith("manual-prep-"))
       .map((movement) => movement.id).sort(),
   );
   for (const [, id, path] of entries) {
