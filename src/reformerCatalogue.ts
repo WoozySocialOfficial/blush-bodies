@@ -1,4 +1,4 @@
-import { movementDurationSeconds, positionGroup, type LibraryMovement, type Phase } from "./planning.ts";
+import { movementDurationSeconds, positionGroup, REFORMER_KEEP_SPRINGS, type LibraryMovement, type Phase } from "./planning.ts";
 import { reformerStarterFormChecks } from "./movementFormChecks.ts";
 // cspell:words footbar
 
@@ -78,6 +78,17 @@ const starterExercises: ReformerExercise[] = [
   },
 ];
 
+const manualSetups: Record<string, [number, string, string]> = {
+  "footwork-heels": [18, "GRB", "GRR"],
+  "footwork-toes": [19, "GRB", "GRR"],
+  running: [21, "GRB", "GRR"],
+  bridge: [29, "RRY", "RBY"],
+  "frog-press": [85, "RBY", "GBY"],
+  "leg-circles": [83, "RBY", "GBY"],
+  "seated-row": [47, "B", "BY"],
+  "seated-biceps": [39, "B", "BY"],
+};
+
 export const reformerMovements: LibraryMovement[] = starterExercises.map(({ id, name, position, phase, cue, sideMode }) => ({
   id: `reformer-${id}`,
   name,
@@ -91,7 +102,7 @@ export const reformerMovements: LibraryMovement[] = starterExercises.map(({ id, 
   sideMode: sideMode ?? "together",
   reformerSetup: {
     group: phase === "Cool-down" ? 5 : /bridge|arm-press|frog-press|leg-circles|seated-/.test(id) ? 1 : 0,
-    springs: "Instructor sets",
+    springs: /^(carriage-breathing|pelvic-tilts|closing-breath)$/.test(id) ? REFORMER_KEEP_SPRINGS : "Instructor sets",
     equipment: /arm-press|seated-/.test(id) ? ["Hands in straps"]
       : /frog-press|leg-circles/.test(id) ? ["Feet in straps"]
       : /breathing|pelvic-tilts|closing-breath/.test(id) ? [] : ["Footbar"],
@@ -99,11 +110,11 @@ export const reformerMovements: LibraryMovement[] = starterExercises.map(({ id, 
       : /^(arm-press|seated-row|seated-biceps)$/.test(id) ? { bothLimbs: "arms" as const } : {}),
   },
   reviewStatus: "reviewed",
-  ...(/^footwork-/.test(id) ? { beginnerSprings: "2 red" }
+  ...(/^footwork-|^running$/.test(id) ? { beginnerSprings: "2 red" }
     : id === "arm-press" ? { beginnerSprings: "1 blue" } : {}),
-  ...(id === "bridge" ? { reference: {
-    document: "Contemporary Reformer Pilates Exercise Manual", page: 29,
-    springCodes: { Beginner: "RRY", Intermediate: "RBY" },
+  ...(manualSetups[id] ? { reference: {
+    document: "Contemporary Reformer Pilates Exercise Manual", page: manualSetups[id][0],
+    springCodes: { Beginner: manualSetups[id][1], Intermediate: manualSetups[id][2] },
   } } : {}),
   catalogueVersion: "reformer-catalogue-v2",
 }));

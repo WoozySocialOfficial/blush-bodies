@@ -1216,7 +1216,7 @@ test("readiness blocks a movement assigned outside its approved phases", () => {
   assert.equal(classReadiness(draft, [source]).ready, true);
 });
 
-test("Reformer plans use 50 one-minute cards and distinct beginner rounds", () => {
+test("Reformer plans budget setup cards inside 50 minutes and keep each position together", () => {
   const library = [...additionalMovements, ...reformerMovements, ...reformerReferenceMovements];
   const matBrief = plan().brief;
   const reformerBrief = { ...matBrief, equipment: ["Reformer"], level: "Beginner" };
@@ -1224,35 +1224,37 @@ test("Reformer plans use 50 one-minute cards and distinct beginner rounds", () =
   const reformer = createCataloguePlan(reformerBrief, library, "reformer-only");
   assert(classReadiness(mat, library).ready);
   assert(mat.movements.filter(move => !move.kind).every(move => move.sourceMovementId.startsWith("manual-")));
-  assert(reformer.movements.every(move => move.sourceMovementId.startsWith("reformer-")));
-  assert.equal(reformer.movements.length, 50);
-  assert(reformer.movements.every(move => move.duration === 60));
+  const exerciseCards = reformer.movements.filter(move => !move.kind);
+  assert(exerciseCards.every(move => move.sourceMovementId.startsWith("reformer-") && move.duration === 60));
+  assert.equal(reformer.movements.reduce((sum, move) => sum + move.duration, 0), 3000);
   assert.equal(phaseTotal(reformer, "Main"), 2400);
-  const main = reformer.movements.filter(move => move.phase === "Main");
-  assert.deepEqual(main.map(move => move.round), [...Array(20).fill(1), ...Array(20).fill(2)]);
-  const firstRound = new Set(main.slice(0, 20).map(movementSourceId));
-  assert(main.slice(20).every(move => !firstRound.has(movementSourceId(move))));
+  const main = exerciseCards.filter(move => move.phase === "Main");
+  assert(main.every(move => move.round === undefined));
+  const positions = main.map(move => positionGroup(move.position))
+    .filter((position, index, items) => index === 0 || position !== items[index - 1]);
+  assert.equal(positions.length, new Set(positions).size);
+  assert(!main.some(move => movementSourceId(move) === "reformer-seated-biceps"));
   assert.equal(hasRepeatedReformerRounds(reformer), false);
-  assert.equal(new Set(reformer.movements.map(move => move.id)).size, 50);
+  assert.equal(new Set(reformer.movements.map(move => move.id)).size, reformer.movements.length);
   assert.equal(selectionDuration(reformerMovements.find(move => move.sideMode === "paired")), 120);
   const timed = fitPhaseTiming(reformer.movements, "Main", "Reformer");
-  const setupCards = timed.filter(move => move.kind === "transition");
-  assert(setupCards.length > 0 && setupCards.every(move => move.duration === 30 && move.phase === "Main"));
-  assert.deepEqual(timed.filter(move => !move.kind), reformer.movements);
-  assert.equal(fitPhaseTiming(timed, "Main", "Reformer"), timed);
+  const setupCards = timed.filter(move => move.id.endsWith("-reformer-setup"));
+  assert(setupCards.length > 0 && setupCards.every(move => move.duration === 30));
+  assert.equal(timed, reformer.movements);
   assert(setupCards.every(move => !reformerSetupChanges(move, timed[timed.indexOf(move) + 1])));
   const readiness = classReadiness({ ...reformer, movements: timed }, library);
-  assert(!readiness.ready);
-  assert(readiness.errors.some(message => message.includes("over target")));
-  const warmUp = reformer.movements.filter(move => move.phase === "Warm-up");
-  assert.equal(warmUp.at(-1).sourceMovementId, "reformer-bridge");
-  assert(warmUp.filter(move => move.reformerSetup?.springs === "2 red").length >= 2);
+  assert(readiness.ready);
+  assert(!readiness.warnings.some(message => message.includes("need time in the class timer")));
+  const warmUp = exerciseCards.filter(move => move.phase === "Warm-up");
+  assert.deepEqual(warmUp.slice(0, 3).map(movementSourceId),
+    ["reformer-carriage-breathing", "reformer-pelvic-tilts", "reformer-bridge"]);
+  assert(warmUp.some(move => move.reformerSetup?.springs === "2 red"));
   assert.equal(sideLabel(warmUp.at(-1)), "Both legs");
   for (const level of ["Intermediate", "Advanced"]) {
     const draft = createCataloguePlan({ ...reformerBrief, level }, library, level);
     assert(classReadiness(draft, library).ready);
-    assert.equal(draft.movements.length, 50);
-    assert(draft.movements.every(move => move.duration === 60 && move.round === undefined));
+    assert.equal(draft.movements.reduce((sum, move) => sum + move.duration, 0), 3000);
+    assert(draft.movements.every(move => (move.kind || move.duration === 60) && move.round === undefined));
   }
   assert.deepEqual(sequenceWarnings(reformer.movements), []);
   assert(classReadiness(reformer, library).ready);
@@ -1284,13 +1286,22 @@ test("Reformer spring settings keep positions together and right sides first", (
   assert(reformerSetupChanges(undefined, supine));
   assert(reformerSetupChanges(supine, otherSupine));
   assert(!reformerSetupChanges(supine, seated));
+  assert(!reformerSetupChanges(supine, { ...seated, reformerSetup: straps("Manual B") }));
+  assert(!reformerSetupChanges(supine, { ...seated, reformerSetup: straps("1 blue") }));
+  const kneeling = (id, springs, group) => ({
+    ...movement(id, "Kneeling"), reformerSetup: { ...straps(springs), group },
+  });
+  const kneelingCards = [kneeling("one-blue", "1 blue", 3), kneeling("red-yellow", "Manual RY", 3),
+    kneeling("manual-blue", "Manual B", 1)];
+  assert.deepEqual(orderMovementsByPosition(kneelingCards).map(move => move.id),
+    ["one-blue", "manual-blue", "red-yellow"]);
 });
 
 test("building a second Reformer round keeps the chosen first round and uses different exercises", () => {
   const library = [...reformerMovements, ...reformerReferenceMovements];
   const generated = createCataloguePlan({
     ...plan().brief, equipment: ["Reformer"], level: "Beginner", energy: "Calm", week: "Week 3", day: "Day 2",
-  }, library, "rounds");
+  }, library, "rounds", { splitReformerMain: true });
   const first = generated.movements.filter(move => move.round === 1);
   const draft = {
     ...generated,
@@ -1313,16 +1324,17 @@ test("building a second Reformer round keeps the chosen first round and uses dif
 
 test("a depleted beginner library leaves the class short instead of recycling the first round", () => {
   const library = [...reformerMovements, ...reformerReferenceMovements].filter(move => move.id !== "reformer-reference-96");
-  const draft = createCataloguePlan({ ...plan().brief, equipment: ["Reformer"], level: "Beginner" }, library, "short-round");
-  assert.equal(draft.movements.filter(move => move.round === 1).length, 20);
-  assert(draft.movements.filter(move => move.round === 2).length < 20);
+  const draft = createCataloguePlan({ ...plan().brief, equipment: ["Reformer"], level: "Beginner" },
+    library.filter(move => move.id !== "reformer-reference-97"), "short-round", { splitReformerMain: true });
+  assert(phaseRemaining(draft, "Main") > 0);
   assert(!hasRepeatedReformerRounds(draft));
   assert(!classReadiness(draft, library).ready);
 });
 
 test("Reformer readiness reports the round with a timing error or a repeated exercise", () => {
   const library = [...reformerMovements, ...reformerReferenceMovements];
-  const draft = createCataloguePlan({ ...plan().brief, equipment: ["Reformer"], level: "Beginner" }, library, "check-rounds");
+  const draft = createCataloguePlan({ ...plan().brief, equipment: ["Reformer"], level: "Beginner" }, library,
+    "check-rounds", { splitReformerMain: true });
   const first = draft.movements.find(move => move.round === 1 && !move.requiresPair);
   const second = draft.movements.find(move => move.round === 2 && !move.requiresPair);
   const unequal = { ...draft, movements: draft.movements.map(move => move === first ? { ...move, round: 2 } : move) };
@@ -1344,7 +1356,8 @@ test("Reformer readiness reports the round with a timing error or a repeated exe
 
 test("the picker uses each Reformer round's remaining time and keeps paired sides together", () => {
   const library = [...reformerMovements, ...reformerReferenceMovements];
-  const draft = createCataloguePlan({ ...plan().brief, equipment: ["Reformer"], level: "Beginner" }, library, "fit-rounds");
+  const draft = createCataloguePlan({ ...plan().brief, equipment: ["Reformer"], level: "Beginner" }, library,
+    "fit-rounds", { splitReformerMain: true });
   const removed = [1, 2].map(round => draft.movements.find(move => move.round === round && !move.requiresPair));
   const short = { ...draft, movements: draft.movements.filter(move => !removed.includes(move)) };
   const single = library.find(move => move.id === movementSourceId(removed[0]));
@@ -1581,8 +1594,7 @@ test("the catalogue uses kneeling for the 90/90 lunge and carries Reformer setup
     equipment: ["Reformer", "Reformer Box"] }, library, "reformer-flow", { splitReformerMain: true });
   const main = reformer.movements.filter((move) => move.phase === "Main");
   assert.equal(main.length, 40);
-  assert(main.every((move, index) => move.duration === 60 && move.reformerSetup &&
-    (index === 0 || flowRank(move) >= flowRank(main[index - 1]))));
+  assert(main.every((move) => move.duration === 60 && move.reformerSetup));
   assert(main.some((move) => move.reformerSetup.equipment.includes("Long box")));
 });
 

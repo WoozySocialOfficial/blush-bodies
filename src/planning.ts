@@ -1,3 +1,4 @@
+// cspell:words footbar RBGY
 export type Phase = "Warm-up" | "Main" | "Cool-down";
 export type SequenceMode = "auto" | "manual";
 export type SideSelection = "both" | "left" | "right";
@@ -9,6 +10,7 @@ export const MAT_MAIN_TRANSITION_SECONDS = 150;
 export type ReformerSetup = { group: number; springs: string; equipment: string[]; bothLimbs?: "arms" | "legs" };
 const REFORMER_MOVEMENT_SECONDS = 60;
 const REFORMER_SETUP_SECONDS = 30;
+const REFORMER_RESET_LIMIT = 150;
 export const classDurationMinutes = (type: ClassType = "Mat") => type === "Reformer" ? 50 : 45;
 export type PlanBrief = {
   program: string;
@@ -261,18 +263,36 @@ export const fillMissingPlanCues = (plan: ClassPlan, library: LibraryMovement[])
 
 export const flowRank = (move: Pick<PlanMovement, "position" | "reformerSetup">) =>
   move.reformerSetup?.group ?? matPositionRank(move.position);
+export const REFORMER_KEEP_SPRINGS = "Keep current springs";
+const springNames: Record<string, string> = { R: "red", B: "blue", G: "green", Y: "yellow" };
+export const reformerSpringLabel = (value: string) => {
+  const match = /^(?:Manual )?([RBGY]+)$/.exec(value.trim());
+  if (!match) return value;
+  const colors = [...new Set(match[1])];
+  return colors.map((color) =>
+    `${[...match[1]].filter((letter) => letter === color).length} ${springNames[color]}`).join(" + ");
+};
+
+const reformerSpringKey = (springs: string) => reformerSpringLabel(springs)
+  .toLowerCase().split("+").map((part) => part.trim()).sort().join("+");
 export const setupKey = (move: Pick<PlanMovement, "reformerSetup">) =>
   move.reformerSetup ? [
     ...move.reformerSetup.equipment.map((item) => item.toLowerCase().trim()).sort(),
-    move.reformerSetup.springs.toLowerCase().trim(),
+    reformerSpringKey(move.reformerSetup.springs),
   ].join("/") : "";
 const isReformerSetupCard = (move: PlanMovement) => move.kind === "transition" &&
   /-reformer-(setup|reset)$/.test(move.id);
+const isReformerReset = (move: PlanMovement) => move.kind === "transition" && move.id.endsWith("-reformer-reset");
 export const reformerSetupChanges = (previous: PlanMovement | undefined, next: PlanMovement) =>
-  Boolean(next.reformerSetup && !(previous?.kind && previous.id === `${next.id}-reformer-setup`) &&
+  Boolean(next.reformerSetup && next.reformerSetup.springs !== REFORMER_KEEP_SPRINGS &&
+    !(previous?.kind && previous.id === `${next.id}-reformer-setup`) &&
     (!previous?.reformerSetup || setupKey(previous) !== setupKey(next)));
 
-const timeReformerSetup = (movements: PlanMovement[], phase: Phase) => {
+const reformerResetAllowance = (movements: PlanMovement[], phase: Phase) =>
+  Math.max(REFORMER_SETUP_SECONDS, ...movements.filter((move) => move.phase === phase && isReformerReset(move))
+    .map((move) => move.duration));
+
+const timeReformerSetup = (movements: PlanMovement[], phase: Phase, resetAllowance = reformerResetAllowance(movements, phase)) => {
   const existing = movements.filter((move) => move.phase === phase && isReformerSetupCard(move));
   const untimed = movements.filter((move) => move.phase !== phase || !isReformerSetupCard(move));
   let previous: PlanMovement | undefined;
@@ -282,7 +302,7 @@ const timeReformerSetup = (movements: PlanMovement[], phase: Phase) => {
     const needsSetup = move.phase === phase && previous?.reformerSetup && reformerSetupChanges(previous, move);
     previous = move;
     if (!needsSetup || !setup) return [move];
-    const details = [...setup.equipment, `Springs: ${setup.springs}`].join(" · ");
+    const details = [...setup.equipment, `Springs: ${reformerSpringLabel(setup.springs)}`].join(" · ");
     const setupCard: PlanMovement = {
       id: `${move.id}-reformer-setup`, kind: "transition", title: "Reformer setup change",
       position: move.position, duration: REFORMER_SETUP_SECONDS, phase, round: move.round,
@@ -293,14 +313,14 @@ const timeReformerSetup = (movements: PlanMovement[], phase: Phase) => {
   const targetPhase = timed.filter((move) => move.phase === phase);
   for (const round of new Set(targetPhase.map((move) => move.round))) {
     const section = targetPhase.filter((move) => move.round === round);
-    if (!section.some(isReformerSetupCard)) continue;
     const goal = round ? reformerRoundSeconds : phaseTarget(phase, "Reformer");
     const time = section.reduce((total, move) => total + move.duration, 0);
-    if (goal - time !== REFORMER_SETUP_SECONDS) continue;
+    const slack = goal - time;
+    if (slack <= 0 || slack > Math.min(resetAllowance, REFORMER_RESET_LIMIT) || slack % REFORMER_SETUP_SECONDS !== 0) continue;
     const last = section[section.length - 1];
     timed.splice(timed.indexOf(last) + 1, 0, {
       id: `${last.id}-reformer-reset`, kind: "transition", title: "Breathing and reset",
-      position: last.position, duration: REFORMER_SETUP_SECONDS, phase, round,
+      position: last.position, duration: slack, phase, round,
       cue: "Take a few easy breaths and prepare for what comes next.",
     });
   }
@@ -315,12 +335,20 @@ const timeReformerSetup = (movements: PlanMovement[], phase: Phase) => {
 };
 const sideRank = (move: PlanMovement) => workingSide(move) === "right" ? 1 : workingSide(move) === "left" ? 2 : 0;
 const reformerPositions = ["Lying on back", "Side-lying", "Lying on front", "Seated", "4-point kneeling", "Kneeling", "Plank", "Standing"];
-const positionWithinSetup = (move: PlanMovement) => move.reformerSetup
-  ? reformerPositions.indexOf(positionGroup(move.position)) : matPositionRank(move.position);
+const positionWithinSetup = (move: PlanMovement) => {
+  if (!move.reformerSetup) return matPositionRank(move.position);
+  const rank = reformerPositions.indexOf(positionGroup(move.position));
+  return rank < 0 ? reformerPositions.length : rank;
+};
+const reformerWarmUpRank = (move: PlanMovement) => {
+  const order = ["reformer-carriage-breathing", "reformer-pelvic-tilts", "reformer-bridge"];
+  const rank = order.indexOf(movementSourceId(move));
+  return rank < 0 ? order.length : rank;
+};
 export const transitionCue = (previous: PlanMovement | undefined, next: PlanMovement) => {
   if (!previous || previous.kind || next.kind) return "";
   const position = positionGroup(next.position);
-  if (previous.reformerSetup && next.reformerSetup && setupKey(previous) !== setupKey(next))
+  if (previous.reformerSetup && reformerSetupChanges(previous, next))
     return "Park the carriage and confirm the next spring and equipment setup.";
   if (position === positionGroup(previous.position))
     return position === "Side-lying" && workingSide(previous) === "right" && workingSide(next) === "left"
@@ -349,12 +377,17 @@ export const orderMovementsByPosition = (movements: PlanMovement[]) => {
       const group = positionGroup(move.position);
       if (!groups.has(group)) groups.set(group, groups.size);
     }
+    const reformer = phaseMoves.some((move) => move.reformerSetup);
     return [...phaseMoves].sort((a, b) =>
       (a.round ?? 0) - (b.round ?? 0) ||
-      flowRank(a) - flowRank(b) ||
+      (reformer && phase === "Warm-up" ? reformerWarmUpRank(a) - reformerWarmUpRank(b) : 0) ||
+      (reformer ? 0 : flowRank(a) - flowRank(b)) ||
       positionWithinSetup(a) - positionWithinSetup(b) ||
       groups.get(positionGroup(a.position))! - groups.get(positionGroup(b.position))! ||
       sideRank(a) - sideRank(b) ||
+      (reformer && phase === "Main" && positionGroup(a.position) === "Lying on back"
+        ? Number(!a.reformerSetup?.equipment.includes("Footbar")) -
+          Number(!b.reformerSetup?.equipment.includes("Footbar")) : 0) ||
       setupKey(a).localeCompare(setupKey(b)) ||
       families.get(a.pairId ?? movementSourceId(a))! -
         families.get(b.pairId ?? movementSourceId(b))!,
@@ -362,7 +395,7 @@ export const orderMovementsByPosition = (movements: PlanMovement[]) => {
   });
   return PHASES.reduce((result, phase) => {
     if (movements.some((move) => move.phase === phase && isReformerSetupCard(move))) {
-      return timeReformerSetup(result, phase);
+      return timeReformerSetup(result, phase, reformerResetAllowance(movements, phase));
     }
     const reservedTransitionTime = movements.reduce((seconds, move) =>
       seconds + (move.kind && move.phase === phase ? move.duration : 0), 0);
@@ -495,9 +528,10 @@ export const insertMovement = (
 };
 
 export const fitPhaseTiming = (
-  movements: PlanMovement[], phase: Phase, type: ClassType = "Mat", options: { reservedTransitionTime?: number } = {},
+  movements: PlanMovement[], phase: Phase, type: ClassType = "Mat",
+  options: { reservedTransitionTime?: number; allowReformerReset?: boolean } = {},
 ) => {
-  if (type === "Reformer") return timeReformerSetup(movements, phase);
+  if (type === "Reformer") return timeReformerSetup(movements, phase, options.allowReformerReset ? REFORMER_RESET_LIMIT : undefined);
   const cards = movements.filter((card) => card.phase === phase && !card.kind);
   const target = phaseTarget(phase);
   const preserveExerciseTimes = options.reservedTransitionTime !== undefined;
@@ -557,7 +591,7 @@ export const sequenceWarnings = (movements: PlanMovement[]) => {
   for (const move of exercises) {
     const side = workingSide(move);
     if (side !== "left" && side !== "right") continue;
-    const key = [move.phase, move.round, flowRank(move), positionGroup(move.position)].join("/");
+    const key = [move.phase, move.round, positionGroup(move.position)].join("/");
     const block = sideBlocks.get(key) ?? { right: [], left: [], movedLeft: false, broken: false };
     if (side === "left") block.movedLeft = true;
     if (side === "right" && block.movedLeft) block.broken = true;
@@ -587,7 +621,7 @@ export const sequenceWarnings = (movements: PlanMovement[]) => {
         round = move.round;
       }
       const position = positionGroup(move.position);
-      const group = move.reformerSetup ? `${flowRank(move)}/${position}` : position;
+      const group = position;
       if (group !== previous && seen.has(group)) {
         const repeatedClassPosition = `The class returns to ${position.toLowerCase()} after leaving that position.`;
         const index = warnings.indexOf(repeatedClassPosition);
@@ -740,8 +774,11 @@ export const inspectClassReadiness = (plan: ClassPlan, library: LibraryMovement[
       previous = move;
     }
     if (untimed) warnings.push(`${untimed} setup changes need time in the class timer (${timeLabel(untimed * REFORMER_SETUP_SECONDS)} total).`);
-    if (exercises.some((move) => move.phase === "Main" && /footwork|reformer bridge|running on the reformer/i.test(move.title))) {
-      warnings.push("Keep footwork together in warm-up and place Bridge after it.");
+    const warmUp = exercises.filter((move) => move.phase === "Warm-up");
+    const firstFootwork = warmUp.findIndex((move) => move.reformerSetup?.equipment.includes("Footbar") &&
+      movementSourceId(move) !== "reformer-bridge");
+    if (firstFootwork >= 0 && warmUp.slice(firstFootwork + 1).some((move) => reformerWarmUpRank(move) < 3)) {
+      warnings.push("Put breathing, pelvic tilts and Bridge before the warm-up footwork.");
     }
     const visited = new Set<string>();
     let lastPosition: string | undefined;
@@ -794,8 +831,13 @@ export const inspectClassReadiness = (plan: ClassPlan, library: LibraryMovement[
     if (!PHASES.includes(move.phase)) flag(`${move.title}: choose a valid phase.`);
     if (!Number.isInteger(move.duration) || move.duration <= 0)
       flag(`${move.title}: duration must be a positive number of seconds.`);
-    else if (reformer && move.duration !== (isReformerSetupCard(move) ? REFORMER_SETUP_SECONDS : REFORMER_MOVEMENT_SECONDS))
+    else if (reformer && isReformerSetupCard(move)) {
+      if (isReformerReset(move) ? move.duration > REFORMER_RESET_LIMIT || move.duration % REFORMER_SETUP_SECONDS !== 0
+        : move.duration !== REFORMER_SETUP_SECONDS)
+        flag(`${move.title}: check the Reformer transition time.`);
+    } else if (reformer && move.duration !== REFORMER_MOVEMENT_SECONDS) {
       flag(`${move.title}: set Reformer movement time to 1:00.`);
+    }
     if (!move.title.trim() || !move.position.trim() || !move.cue?.trim())
       flag(`${move.title || "Unnamed movement"}: complete the name, position and cue.`);
     if (move.kind) continue;
