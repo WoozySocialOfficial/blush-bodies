@@ -91,7 +91,7 @@ import {
 import {
   PHASES, bookingMatchesPlan, classDurationMinutes, classTypeForEquipment, fillMissingPlanCues, fitPhaseTiming, insertMovement, mergeLibraryCatalog, movementAddition, movementCompatibility, movementDurationSeconds, movementEquipment, movementSourceId, nextPlanningPhase,
   movementPositions, orderMovementsByPosition, phaseRemaining, phaseTarget, phaseTotal, transitionCue,
-  planLevel, positionGroup, reformerSetupChanges, sameSequenceSection, sequenceForTeaching,
+  planLevel, positionGroup, reformerSetupChanges, reformerSpringLabel, sameSequenceSection, sequenceForTeaching,
   suggestMovements, syncMovementImage, updatePlanSequence, classReadiness, inspectClassReadiness, selectionDuration, sideLabel, workingSide,
   hasReformerRounds, reformerRounds, reformerRoundRemaining, reformerRoundSeconds,
   type ClassPlan, type ClassType, type LibraryMovement, type Phase, type PlanBrief,
@@ -3392,7 +3392,7 @@ function Generated({
           <Outline label="Schedule Another" onPress={() => schedulePlan()} />
         ) : null}
         {hasRepeatedReformerRounds(plan) ? (
-          <Outline label={saved ? "Build New Version With Different Rounds" : "Build Different Rounds"} onPress={rebuild} />
+          <Outline label={saved ? "Rebuild Reformer as Draft" : "Rebuild Reformer Sequence"} onPress={rebuild} />
         ) : !saved && isLegacyReformerPlan(plan) ? (
           <Outline label="Update to 50-Minute Class" onPress={rebuild} />
         ) : saved && valid && readiness.warnings.length > 0 ? (
@@ -3777,7 +3777,7 @@ function Classes({
         {isLegacyReformerPlan(plan) ? (
           <Outline label="Update to 50-Minute Class" onPress={rebuild} />
         ) : hasRepeatedReformerRounds(plan) ? (
-          <Outline label={plan.status === "saved" ? "Build New Version With Different Rounds" : "Build Different Rounds"}
+          <Outline label={plan.status === "saved" ? "Rebuild Reformer as Draft" : "Rebuild Reformer Sequence"}
             onPress={rebuild} />
         ) : null}
         {phaseIssues.map(({ message, movementId, round: issueRound }) => {
@@ -3863,7 +3863,7 @@ function Classes({
                 </Text>
                 {movement.kind ? <Text style={s.sub}>{movement.cue}</Text> : null}
                 {movement.reformerSetup ? <Text style={s.sub}>
-                  {[...movement.reformerSetup.equipment, `Springs: ${movement.reformerSetup.springs}`].join(" · ")}
+                  {[...movement.reformerSetup.equipment, `Springs: ${reformerSpringLabel(movement.reformerSetup.springs)}`].join(" · ")}
                 </Text> : null}
               </View>
             </Pressable>
@@ -4576,7 +4576,7 @@ function Details({
               <Pill label={movement.position} />
             </View>
             {movement.reformerSetup ? <Text style={s.sub}>
-              {[...movement.reformerSetup.equipment, `Springs: ${movement.reformerSetup.springs}`].join(" · ")}
+              {[...movement.reformerSetup.equipment, `Springs: ${reformerSpringLabel(movement.reformerSetup.springs)}`].join(" · ")}
             </Text> : null}
             <View style={s.detailFactRow}>
               <View style={s.detailFactIcon}>
@@ -6340,11 +6340,11 @@ function ManagePlan({
       <View style={s.manageActions}>
         {rebuildRounds ? (
           <Pressable onPress={rebuildRounds} style={s.manageAction} accessibilityRole="button"
-            accessibilityLabel="Build New Version With Different Rounds">
+            accessibilityLabel="Rebuild Reformer as Draft">
             <RefreshCw size={21} color={C.rose} />
             <View style={s.flex}>
-              <Text style={s.settingText}>Build different rounds</Text>
-              <Text style={s.sub}>Create a draft with a new exercise list for each round</Text>
+              <Text style={s.settingText}>Rebuild Reformer as draft</Text>
+              <Text style={s.sub}>Create a draft with grouped positions and timed setup changes</Text>
             </View>
             <ChevronRight size={19} color={C.muted} />
           </Pressable>
@@ -6747,7 +6747,7 @@ function TeachingSession({
   const movementInstructions = (
     <>
       {current.reformerSetup ? <Text style={s.sub}>
-        {[...current.reformerSetup.equipment, `Springs: ${current.reformerSetup.springs}`].join(" · ")}
+        {[...current.reformerSetup.equipment, `Springs: ${reformerSpringLabel(current.reformerSetup.springs)}`].join(" · ")}
       </Text> : null}
       {movementTransition ? <Text style={s.sequenceNotice}>{movementTransition}</Text> : null}
       {setupNeeded && !held ? (
@@ -7572,8 +7572,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
       scheduledDate: undefined,
       scheduledTime: undefined,
     };
-    const draft = createCataloguePlan(brief, libraryMovements, `BB-${Crypto.randomUUID()}`,
-      { splitReformerMain: hasRepeatedReformerRounds(source) });
+    const draft = createCataloguePlan(brief, libraryMovements, `BB-${Crypto.randomUUID()}`);
     if (!classReadiness(draft, libraryMovements).ready) {
       showAlert(
         "More reviewed movements needed",
@@ -8249,8 +8248,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
       if (current.status !== "draft" || current.version !== 1 || current.sequenceMode !== "auto" ||
           (!hasRepeatedReformerRounds(current) && (!isLegacyReformerPlan(current) ||
             !PHASES.every((phase) => phaseTotal(current, phase) === phaseTarget(phase))))) return current;
-      const updated = createCataloguePlan(current.brief, library, current.id,
-        { splitReformerMain: hasRepeatedReformerRounds(current) });
+      const updated = createCataloguePlan(current.brief, library, current.id);
       return classReadiness(updated, library).ready ? { ...current, movements: updated.movements } : current;
     };
     const drafts = workspaceDrafts(stored).map(normalizePlan);
@@ -9634,7 +9632,7 @@ function BlushBodiesApp({ setWideLayout }: { setWideLayout: (wide: boolean) => v
           back={() => setScreen("classes")}
           open={() => setScreen("generated")}
           duplicate={() => duplicatePlan(plan)}
-          rebuildRounds={hasRepeatedReformerRounds(plan) ? () => rebuildPlan(plan) : undefined}
+          rebuildRounds={hasReformerRounds(plan) ? () => rebuildPlan(plan) : undefined}
           assign={ready ? () => {
             setAssignmentSlotId(undefined);
             setSchedulePlanReturn("managePlan");
