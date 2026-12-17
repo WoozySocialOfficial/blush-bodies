@@ -33,7 +33,7 @@ const starterExercises: ReformerExercise[] = [
     cue: "Choose a small turnout from the hips. Keep the knees over the toes as you press away and return.",
   },
   {
-    id: "running", name: "Running on the Reformer", position: "Supine", phase: "Main", sideMode: "alternating",
+    id: "running", name: "Double Leg – Walking", position: "Supine", phase: "Main", sideMode: "alternating",
     cue: "Alternate the heels one at a time. Keep the pelvis quiet and make each change smooth.",
   },
   {
@@ -41,7 +41,7 @@ const starterExercises: ReformerExercise[] = [
     cue: "Confirm the headrest is flat. Keep the carriage steady as you lift the hips and lower them with control.",
   },
   {
-    id: "arm-press", name: "Supine Arm Press", position: "Supine", phase: "Main",
+    id: "arm-press", name: "Frontal Pull Down", position: "Supine", phase: "Main",
     cue: "With the loops secure, press the arms toward your sides. Keep the ribs settled as the hands return.",
   },
   {
@@ -61,11 +61,11 @@ const starterExercises: ReformerExercise[] = [
     cue: "Keep your upper arms steady as the elbows bend. Let the arms lengthen at the same pace on both sides.",
   },
   {
-    id: "mermaid", name: "Reformer Mermaid", position: "Seated", phase: "Cool-down", sideMode: "paired",
+    id: "mermaid", name: "Mermaid", position: "Seated", phase: "Cool-down", sideMode: "paired",
     cue: "Use the footbar for support and reach up before bending to the side. Return upright as the carriage comes in.",
   },
   {
-    id: "hip-flexor-stretch", name: "Reformer Hip Flexor Stretch", position: "Standing", phase: "Cool-down", sideMode: "paired",
+    id: "hip-flexor-stretch", name: "Hip Opener (Lunge Stretch)", position: "Standing", phase: "Cool-down", sideMode: "paired",
     cue: "Set up with the instructor's support. Keep the hips facing forward and use a small range you can return from smoothly.",
   },
   {
@@ -83,10 +83,20 @@ const manualSetups: Record<string, [number, string, string]> = {
   "footwork-toes": [19, "GRB", "GRR"],
   running: [21, "GRB", "GRR"],
   bridge: [29, "RRY", "RBY"],
+  "arm-press": [73, "R", "RY"],
   "frog-press": [85, "RBY", "GBY"],
   "leg-circles": [83, "RBY", "GBY"],
   "seated-row": [47, "B", "BY"],
   "seated-biceps": [39, "B", "BY"],
+  mermaid: [157, "B", "B"],
+  "hip-flexor-stretch": [160, "B", "B"],
+};
+
+const previousNames: Record<string, string> = {
+  running: "Running on the Reformer",
+  "arm-press": "Supine Arm Press",
+  mermaid: "Reformer Mermaid",
+  "hip-flexor-stretch": "Reformer Hip Flexor Stretch",
 };
 
 export const reformerMovements: LibraryMovement[] = starterExercises.map(({ id, name, position, phase, cue, sideMode }) => ({
@@ -98,6 +108,7 @@ export const reformerMovements: LibraryMovement[] = starterExercises.map(({ id, 
   duration: movementDurationSeconds("Reformer"),
   phases: Array.isArray(phase) ? phase : [phase],
   cues: [cue],
+  ...(previousNames[id] ? { aliases: [previousNames[id]] } : {}),
   formCheck: reformerStarterFormChecks[id],
   sideMode: sideMode ?? "together",
   reformerSetup: {

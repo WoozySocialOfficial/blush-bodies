@@ -714,7 +714,7 @@ export const reformerReferenceMovements: LibraryMovement[] = referenceSeries.fla
     reformerSetup: {
       group: setupBySeries[name][0],
       equipment: name === "Feet in Straps" || name === "Side-Lying Leg Straps" ? ["Feet in straps"]
-        : name === "Supine Arm Straps" || name === "Seated Strap Work" ? ["Hands in straps"]
+        : name === "Supine Arm Straps" || name === "Seated Strap Work" || name === "Kneeling Strap Work" ? ["Hands in straps"]
         : setupBySeries[name][1],
       springs: "Instructor sets",
       ...(!exercise.sideMode && ["Footwork", "Bridges", "Feet in Straps"].includes(name)
