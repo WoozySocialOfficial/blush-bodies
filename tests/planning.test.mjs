@@ -1250,6 +1250,10 @@ test("Reformer plans budget setup cards inside 50 minutes and keep each position
     ["reformer-carriage-breathing", "reformer-pelvic-tilts", "reformer-bridge"]);
   assert(warmUp.some(move => move.reformerSetup?.springs === "2 red"));
   assert.equal(sideLabel(warmUp.at(-1)), "Both legs");
+  assert(!readiness.warnings.some(message => message.includes("Set springs for")));
+  const walking = reformerMovements.find(move => move.id === "reformer-running");
+  assert.equal(walking.name, "Double Leg – Walking");
+  assert(walking.aliases.includes("Running on the Reformer"));
   for (const level of ["Intermediate", "Advanced"]) {
     const draft = createCataloguePlan({ ...reformerBrief, level }, library, level);
     assert(classReadiness(draft, library).ready);

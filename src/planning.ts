@@ -345,6 +345,19 @@ const reformerWarmUpRank = (move: PlanMovement) => {
   const rank = order.indexOf(movementSourceId(move));
   return rank < 0 ? order.length : rank;
 };
+const reformerMainSetupOrder = (a: PlanMovement, b: PlanMovement) => {
+  const position = positionGroup(a.position);
+  if (position === "Lying on back") {
+    return Number(!a.reformerSetup?.equipment.includes("Footbar")) -
+      Number(!b.reformerSetup?.equipment.includes("Footbar"));
+  }
+  if (position === "Kneeling") {
+    return reformerSpringKey(a.reformerSetup?.springs ?? "").localeCompare(reformerSpringKey(b.reformerSetup?.springs ?? "")) ||
+      Number(!a.reformerSetup?.equipment.includes("Hands in straps")) -
+      Number(!b.reformerSetup?.equipment.includes("Hands in straps"));
+  }
+  return 0;
+};
 export const transitionCue = (previous: PlanMovement | undefined, next: PlanMovement) => {
   if (!previous || previous.kind || next.kind) return "";
   const position = positionGroup(next.position);
@@ -385,9 +398,7 @@ export const orderMovementsByPosition = (movements: PlanMovement[]) => {
       positionWithinSetup(a) - positionWithinSetup(b) ||
       groups.get(positionGroup(a.position))! - groups.get(positionGroup(b.position))! ||
       sideRank(a) - sideRank(b) ||
-      (reformer && phase === "Main" && positionGroup(a.position) === "Lying on back"
-        ? Number(!a.reformerSetup?.equipment.includes("Footbar")) -
-          Number(!b.reformerSetup?.equipment.includes("Footbar")) : 0) ||
+      (reformer && phase === "Main" ? reformerMainSetupOrder(a, b) : 0) ||
       setupKey(a).localeCompare(setupKey(b)) ||
       families.get(a.pairId ?? movementSourceId(a))! -
         families.get(b.pairId ?? movementSourceId(b))!,

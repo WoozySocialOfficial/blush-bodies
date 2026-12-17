@@ -114,13 +114,26 @@ const budgetReformerSetup = (plan: ClassPlan) => {
           !["reformer-carriage-breathing", "reformer-pelvic-tilts", "reformer-bridge"].includes(movementSourceId(move)))
         .sort((a, b) => positionCounts.get(positionGroup(b.position))! - positionCounts.get(positionGroup(a.position))!);
       let best: PlanMovement[] | undefined;
+      let bestDistance = Infinity;
+      let bestSetupChanges = Infinity;
+      let bestRemovedPosition = true;
       for (const candidate of candidates) {
-        const without = exercises.filter((move) => move.phase !== phase ||
-          movementSourceId(move) !== movementSourceId(candidate));
+        const sourceId = movementSourceId(candidate);
+        const without = exercises.filter((move) => move.phase !== phase || movementSourceId(move) !== sourceId);
         const timed = fitPhaseTiming(without, phase, "Reformer", { allowReformerReset: true });
-        const time = total(timed);
-        if (!best || Math.abs(time - target) < Math.abs(total(best) - target)) best = timed;
-        if (time === target) break;
+        const distance = Math.abs(total(timed) - target);
+        if (distance > bestDistance) continue;
+        const position = positionGroup(candidate.position);
+        const removedPosition = !without.some((move) =>
+          move.phase === phase && !move.kind && positionGroup(move.position) === position);
+        const setupChanges = timed.filter((move) => move.phase === phase && move.kind &&
+          move.id.endsWith("-reformer-setup")).length;
+        if (distance === bestDistance && ((removedPosition && !bestRemovedPosition) ||
+            (removedPosition === bestRemovedPosition && setupChanges >= bestSetupChanges))) continue;
+        best = timed;
+        bestDistance = distance;
+        bestSetupChanges = setupChanges;
+        bestRemovedPosition = removedPosition;
       }
       if (!best) break;
       exercises = best;
